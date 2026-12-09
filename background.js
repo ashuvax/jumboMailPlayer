@@ -9,7 +9,7 @@
 const isJumboMailUrl = (value) => {
     try {
         const url = new URL(value);
-        return url.protocol === 'https:' && (url.hostname === 'jumbomail.me' || url.hostname.endsWith('.jumbomail.me'));
+        return url.protocol === 'https:' && (url.hostname === 'api.jumbomail.me' || url.hostname === 'cdn-a1.jumbomail.me');
     } catch (e) {
         return false;
     }

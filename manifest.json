@@ -1,11 +1,12 @@
 {
     "manifest_version": 3,
     "name": "__MSG_extName__",
-    "version": "3.2.0",
+    "version": "3.2.1",
     "description": "__MSG_extDescription__",
     "default_locale": "en",
     "host_permissions": [
-        "https://*.jumbomail.me/*"
+        "https://api.jumbomail.me/*",
+        "https://cdn-a1.jumbomail.me/*"
     ],
     "background": {
         "service_worker": "background.js"
