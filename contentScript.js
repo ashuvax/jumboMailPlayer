@@ -1,484 +1,701 @@
-let filesData = {}; // משתנה גלובלי לאחסון כל נתוני הקבצים
-let currentIndex = 0; // משתנה גלובלי לאחסון האינדקס הנוכחי
-let mailId = ''; // משתנה גלובלי לאחסון המזהה של המייל
-let modalLoad = false; // משתנה גלובלי לאחסון האם המודל נטען
-let pictureInPicture = false; // משתנה גלובלי לאחסון האם יש תמונה בתמונה
-let isFullScreen = false; // משתנה גלובלי לאחסון מצב מסך מלא
+// JumboMail Player - ניגון רציף של קבצי אודיו ווידאו מגלריית JumboMail
+(function () {
+    'use strict';
 
-const closeModal = () => {
-    const modal = document.getElementById('mediaModal');
-    if (!modal) return;
-    modal.style.display = 'none';
-    const mediaContainer = document.getElementById('mediaContainer');
-    if (!mediaContainer) return;
-    mediaContainer.innerHTML = '';
-    modalLoad = false;
+    const API = 'https://api.jumbomail.me';
+    const PER_PAGE = 100;
 
-    if ("mediaSession" in navigator) {
-        navigator.mediaSession.setActionHandler('nexttrack', null);
-        navigator.mediaSession.setActionHandler('previoustrack', null);
-    }
-}
+    // וודא שהדף הוא דף gallery של JumboMail
+    const match = window.location.href.match(/gallery\/([A-Za-z0-9=]+)/);
+    if (!match) return;
+    const mailId = match[1];
 
-// Close the modal if clicking outside of the modal content
-window.onclick = function (event) {
-    const modal = document.getElementById('mediaModal');
-    if (event.target === modal) {
-        closeModal();
-    }
-}
+    // ---------- מצב ----------
+    let playlist = [];          // [{id, name, type, ext, size, previewSrc}]
+    let currentIndex = -1;
+    let filesLoaded = false;
+    let loadingFiles = null;
+    let pictureInPicture = false;
+    let isFullScreen = false;
+    let mediaEl = null;
+    let requestToken = 0;       // מונע מרוץ בין בקשות כשמדלגים מהר
+    const urlCache = new Map(); // fileId -> {url, time}
+    const URL_TTL = 30 * 60 * 1000;
 
-// Function to save volume to LocalStorage
-const saveVolume = (volume) => {
-    localStorage.setItem('mediaVolume', volume);
-}
-
-// Function to get volume from LocalStorage
-const getVolume = () => {
-    return localStorage.getItem('mediaVolume') || 1; // Default volume is 1 (100%)
-}
-
-function playNext() {
-    let nextIndex = currentIndex + 1;
-    while (nextIndex < Object.keys(filesData).length) {
-        const nextFileId = Object.keys(filesData)[nextIndex];
-        const nextFile = filesData[nextFileId];
-        if (nextFile.Type === 'Audio' || nextFile.Type === 'Video') {
-            if (nextFile.Type === 'Audio') {
-                showModal('Audio', nextFile.PreviewSrc, nextFile.Name);
-            } else if (nextFile.Type === 'Video') {
-                fetchVideoLink(nextFileId).then((videoUrl) => {
-                    if (videoUrl) {
-                        showModal('Video', videoUrl, nextFile.Name);
-                    }
-                });
-            }
-            currentIndex = nextIndex; // Update current index
-            break;
+    // ---------- אחסון ----------
+    const store = {
+        get(key, def) {
+            try {
+                const v = localStorage.getItem('jmp:' + key);
+                return v === null ? def : JSON.parse(v);
+            } catch (e) { return def; }
+        },
+        set(key, val) {
+            try { localStorage.setItem('jmp:' + key, JSON.stringify(val)); } catch (e) { /* ignore */ }
         }
-        nextIndex++;
-    }
-}
-
-function playPrev() {
-    let prevIndex = currentIndex - 1;
-    while (prevIndex >= 0) {
-        const prevFileId = Object.keys(filesData)[prevIndex];
-        const prevFile = filesData[prevFileId];
-        if (prevFile.Type === 'Audio' || prevFile.Type === 'Video') {
-            if (prevFile.Type === 'Audio') {
-                showModal('Audio', prevFile.PreviewSrc, prevFile.Name);
-            } else if (prevFile.Type === 'Video') {
-                fetchVideoLink(prevFileId).then((videoUrl) => {
-                    if (videoUrl) {
-                        showModal('Video', videoUrl, prevFile.Name);
-                    }
-                });
-            }
-            currentIndex = prevIndex; // Update current index
-            break;
-        }
-        prevIndex--;
-    }
-}
-
-function hasNext() {
-    for (let i = currentIndex + 1; i < Object.keys(filesData).length; i++) {
-        const nextFileId = Object.keys(filesData)[i];
-        const nextFile = filesData[nextFileId];
-        if (nextFile.Type === 'Audio' || nextFile.Type === 'Video') {
-            return true;
-        }
-    }
-    return false;
-}
-
-function hasPrev() {
-    for (let i = currentIndex - 1; i >= 0; i--) {
-        const prevFileId = Object.keys(filesData)[i];
-        const prevFile = filesData[prevFileId];
-        if (prevFile.Type === 'Audio' || prevFile.Type === 'Video') {
-            return true;
-        }
-    }
-    return false;
-}
-
-const createModal = () => {
-    // add modal container html, style and event listeners
-    const modal = document.createElement('div');
-    modal.id = 'mediaModal';
-    modal.classList.add('modal');
-    modal.style.display = 'none';
-    const modalContent = document.createElement('div');
-    modalContent.classList.add('modal-content');
-    const close = document.createElement('span');
-    close.classList.add('close');
-    close.id = 'closeModal';
-    close.textContent = '×';
-    modalContent.appendChild(close);
-    const mediaTitle = document.createElement('div');
-    mediaTitle.id = 'mediaTitle';
-    mediaTitle.classList.add('media-title');
-    modalContent.appendChild(mediaTitle);
-    const mediaContainer = document.createElement('div');
-    mediaContainer.id = 'mediaContainer';
-    modalContent.appendChild(mediaContainer);
-    close.onclick = () => {
-        closeModal();
     };
-    const prevButton = document.createElement('button');
-    prevButton.id = 'prevButton';
-    prevButton.textContent = 'הקודם';
-    modalContent.appendChild(prevButton);
-    const nextButton = document.createElement('button');
-    nextButton.id = 'nextButton';
-    nextButton.textContent = 'הבא';
-    modalContent.appendChild(nextButton);
-    modal.appendChild(modalContent);
-    document.body.appendChild(modal);
+    // תאימות לאחור לעוצמת השמע מהגרסה הקודמת
+    const legacyVolume = parseFloat(localStorage.getItem('mediaVolume'));
+    const settings = {
+        volume: store.get('volume', isNaN(legacyVolume) ? 1 : legacyVolume),
+        rate: store.get('rate', 1),
+        autoplayNext: store.get('autoplayNext', true),
+        shuffle: store.get('shuffle', false)
+    };
+    const saveSetting = (k, v) => { settings[k] = v; store.set(k, v); };
+    const positionKey = (id) => 'pos:' + mailId + ':' + id;
 
-    const style = document.createElement('style');
-    style.textContent = `
-        .modal-content button {
-            padding: 10px 20px;
-            cursor: pointer;
-        }
-        
-        /* Modal styles */
-        .modal {
-            display: none; /* Hidden by default */
-            position: fixed; /* Stay in place */
-            z-index: 1000; /* Sit on top */
-            left: 50%; /* Center the modal */
-            top: 50%;
-            transform: translate(-50%, -50%);
-            width: 100%; /* Full width */
-            height: 100%; /* Full height */
-            background-color: rgba(0, 0, 0, 0.5); /* Black w/ opacity */
-            display: flex;
-            align-items: center;
-            justify-content: center;
-        }
-        
-        .modal-content {
-            background-color: #fefefe;
-            border: 1px solid #888;
-            width: 80%; /* Default width */
-            height: auto; /* Adjust height */
-            border-radius: 8px;
-            text-align: center; /* Center text */
-            padding: 20px;
-            position: relative;
-            max-width: 600px; /* Maximum width for content */
-        }
-
-        .modal-content video {
-            max-width: 80%;
-        }
-
-        .media-title {
-            direction: rtl;
-            font-size: 18px;
-            margin-bottom: 10px;
-            font-weight: bold;
-        }
-
-        .close {
-            color: #aaa;
-            position: absolute;
-            right: 20px;
-            top: 20px;
-            font-size: 28px;
-            font-weight: bold;
-        }
-
-        .close:hover,
-        .close:focus {
-            color: black;
-            text-decoration: none;
-            cursor: pointer;
-        }
-
-        #prevButton,
-        #nextButton {
-            padding: 10px 15px;
-            margin: 10px;
-            cursor: pointer;
-        }
-
-        .spinner {
-        position: fixed;
-        top: 50%;
-        left: 50%;
-        transform: translate(-50%, -50%);
-        border: 8px solid rgba(0, 0, 0, 0.1);
-        border-top: 8px solid #007bff;
-        border-radius: 50%;
-        width: 50px;
-        height: 50px;
-        animation: spin 1s linear infinite;
-        z-index: 1001; /* מעל המודל */
-        }
-
-        @keyframes spin {
-            0% { transform: translate(-50%, -50%) rotate(0deg); }
-            100% { transform: translate(-50%, -50%) rotate(360deg); }
-        }
-    `;
-    document.head.appendChild(style);
-}
-
-const showModal = (type, src, fileName) => {
-    const modal = document.getElementById('mediaModal');
-    // add fake mouse enter event
-    modal.dispatchEvent(new Event('mouseenter'));
-    const mediaContainer = document.getElementById('mediaContainer');
-    const mediaTitle = document.getElementById('mediaTitle');
-    const nextButton = document.getElementById('nextButton');
-    const prevButton = document.getElementById('prevButton');
-
-    // Clear any previous content
-    mediaContainer.innerHTML = '';
-    mediaTitle.textContent = fileName;
-
-    let mediaElement;
-    if (type === 'Audio') {
-        mediaElement = document.createElement('audio');
-        mediaElement.controls = true;
-        mediaElement.autoplay = true; // Enable autoplay
-        mediaElement.src = src;
-    } else if (type === 'Video') {
-        mediaElement = document.createElement('video');
-        mediaElement.controls = true;
-        mediaElement.autoplay = true; // Enable autoplay
-        mediaElement.src = src;
-
-        // מעקב אחר שינויים במצב מסך מלא
-        mediaElement.addEventListener('fullscreenchange', () => {
-            isFullScreen = document.fullscreenElement !== null;
+    // ---------- עזרים ----------
+    const el = (tag, props = {}, children = []) => {
+        const node = document.createElement(tag);
+        Object.entries(props).forEach(([k, v]) => {
+            if (k === 'class') node.className = v;
+            else if (k === 'text') node.textContent = v;
+            else if (k.startsWith('on')) node.addEventListener(k.slice(2), v);
+            else node.setAttribute(k, v);
         });
-
-        // אם היה במצב מסך מלא קודם, נכנס למסך מלא
-        if (isFullScreen) {
-            mediaElement.addEventListener('loadedmetadata', () => {
-                if (mediaElement.requestFullscreen) {
-                    mediaElement.requestFullscreen();
-                }
-            });
-        }
-    } else {
-        alert('סוג מדיה לא נתמך.');
-        return;
-    }
-    // שינוי שם הקובץ בהורדה
-    mediaElement.title = fileName;
-
-    // Set the volume from LocalStorage
-    mediaElement.volume = getVolume();
-
-    // Save the volume when it changes
-    mediaElement.onvolumechange = () => {
-        saveVolume(mediaElement.volume);
+        children.forEach((c) => node.appendChild(typeof c === 'string' ? document.createTextNode(c) : c));
+        return node;
+    };
+    const formatSize = (bytes) => {
+        if (!bytes) return '';
+        const units = ['B', 'KB', 'MB', 'GB'];
+        let i = 0, n = bytes;
+        while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
+        return n.toFixed(i ? 1 : 0) + ' ' + units[i];
+    };
+    const stripExt = (name) => name.replace(/\.[^.]+$/, '');
+    const ICONS = {
+        play: '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>',
+        next: '<svg viewBox="0 0 24 24"><path d="M6 18l8.5-6L6 6v12zm10-12v12h2V6h-2z"/></svg>',
+        prev: '<svg viewBox="0 0 24 24"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg>',
+        close: '<svg viewBox="0 0 24 24"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>',
+        download: '<svg viewBox="0 0 24 24"><path d="M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z"/></svg>',
+        shuffle: '<svg viewBox="0 0 24 24"><path d="M10.59 9.17L5.41 4 4 5.41l5.17 5.17 1.42-1.41zM14.5 4l2.04 2.04L4 18.59 5.41 20 17.96 7.46 20 9.5V4h-5.5zm.33 9.41l-1.41 1.41 3.13 3.13L14.5 20H20v-5.5l-2.04 2.04-3.13-3.13z"/></svg>',
+        list: '<svg viewBox="0 0 24 24"><path d="M3 13h2v-2H3v2zm0 4h2v-2H3v2zm0-8h2V7H3v2zm4 4h14v-2H7v2zm0 4h14v-2H7v2zM7 7v2h14V7H7z"/></svg>',
+        video: '<svg viewBox="0 0 24 24"><path d="M17 10.5V7c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.55 0 1-.45 1-1v-3.5l4 4v-11l-4 4z"/></svg>',
+        audio: '<svg viewBox="0 0 24 24"><path d="M12 3v10.55A4 4 0 1 0 14 17V7h4V3h-6z"/></svg>'
+    };
+    const icon = (name) => {
+        const span = el('span', { class: 'jmp-icon' });
+        span.innerHTML = ICONS[name];
+        return span;
     };
 
-    mediaElement.addEventListener('enterpictureinpicture', () => {
-        pictureInPicture = true;
-    });
-
-    mediaElement.addEventListener('leavepictureinpicture', () => {
-        pictureInPicture = false;
-    });
-
-    mediaElement.onended = playNext; // Attach the playNext function when media ends
-
-    mediaElement.onplaying = () => {
-        // בדיקה אם מופעל תמונה בתוך תמונה
-        if (pictureInPicture) {
-            mediaElement.requestPictureInPicture();
-        }
-    }
-
-    mediaContainer.appendChild(mediaElement);
-    modal.style.display = 'flex'; // Show the modal
-
-    // Set click events for next and previous buttons
-    nextButton.onclick = () => {
-        mediaElement.pause();
-        playNext();
-    }
-    prevButton.onclick = () => {
-        mediaElement.pause();
-        playPrev();
-    }
-
-    // Enable or disable buttons based on the current index
-    nextButton.disabled = !hasNext();
-    prevButton.disabled = !hasPrev();
-
-    if ("mediaSession" in navigator) {
-        navigator.mediaSession.setActionHandler('nexttrack', hasNext() ? playNext : null);
-        navigator.mediaSession.setActionHandler('previoustrack', hasPrev() ? playPrev : null);
-    }
-}
-
-async function fetchVideoLink(fileId) {
-    try {
-        const response = await fetch('https://api.jumbomail.me/mails/ReactGetDownloadLink', {
+    // ---------- API ----------
+    const fetchFilesPage = async (page) => {
+        const response = await fetch(API + '/Mails/ReactGetMailFiles', {
             method: 'POST',
-            headers: {
-                'Content-Type': 'application/json'
-            },
+            headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-                "folderPathId": null,
-                "encryptedMailId": mailId,
-                "fileList": fileId,
-                "downloadType": "multi",
-                "password": null,
-                "isCollection": false,
-                "culture": "en",
-                "isProxySuccess": true,
-                "uid": null
+                encryptedMailId: mailId,
+                page,
+                perPage: PER_PAGE,
+                sortAsc: true,
+                sortBy: 'Name',
+                folderId: null,
+                password: null,
+                search: '',
+                contributorsFilter: [],
+                foldersStructured: false
             })
         });
+        if (!response.ok) throw new Error('Failed to fetch files (' + response.status + ')');
+        const data = await response.json();
+        return data.files || {};
+    };
 
-        if (!response.ok) {
-            throw new Error('Failed to fetch video link');
-        }
-
-        const data = await response.text();
-        return data.trim().replace(/^"|"$/g, '');
-    } catch (error) {
-        console.error('שגיאה בקבלת קישור הווידאו:', error);
-        return null;
-    }
-}
-
-// זיהוי אם אנחנו בדף הנכון של JumboMail
-(function () {
-    // וודא שהדף הוא דף gallery של JumboMail
-    const currentUrl = window.location.href;
-    const encryptedMailId = currentUrl.match(/gallery\/([A-Za-z0-9=]+)/);
-
-    if (!encryptedMailId) {
-        return; // לא בדף המתאים
-    }
-
-    mailId = encryptedMailId[1];
-
-    const fetchFiles = async () => {
-        // בדיקה אם כבר קיימים נתוני קבצים
-        if (Object.keys(filesData).length > 0) {
-            return true;
-        }
-
-        try {
-            const response = await fetch('https://api.jumbomail.me/Mails/ReactGetMailFiles', {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json'
-                },
-                body: JSON.stringify({
-                    "encryptedMailId": mailId,
-                    "page": 1,
-                    "perPage": 100,
-                    "sortAsc": true,
-                    "sortBy": "Name",
-                    "folderId": null,
-                    "password": null,
-                    "search": "",
-                    "contributorsFilter": [],
-                    "foldersStructured": false
-                })
-            });
-
-            if (!response.ok) {
-                throw new Error('Failed to fetch files');
+    const loadFiles = () => {
+        if (filesLoaded) return Promise.resolve(true);
+        if (loadingFiles) return loadingFiles;
+        loadingFiles = (async () => {
+            const all = [];
+            for (let page = 1; page <= 50; page++) {
+                const files = await fetchFilesPage(page);
+                const entries = Object.entries(files);
+                entries.forEach(([id, f]) => all.push({
+                    id,
+                    name: f.Name,
+                    type: f.Type,
+                    ext: (f.Extention || '').toLowerCase(),
+                    size: f.Size,
+                    previewSrc: f.PreviewSrc
+                }));
+                if (entries.length < PER_PAGE) break;
             }
-
-            const data = await response.json();
-            filesData = data.files; // Store files data globally
+            playlist = all.filter((f) => f.type === 'Audio' || f.type === 'Video');
+            filesLoaded = true;
             return true;
-        } catch (error) {
+        })().catch((error) => {
             console.error('שגיאה בקבלת הקבצים:', error);
-            alert('אירעה שגיאה בעת קבלת הקבצים. אנא נסה שוב מאוחר יותר.');
+            return false;
+        }).finally(() => { loadingFiles = null; });
+        return loadingFiles;
+    };
+
+    // הקישור של api.jumbomail.me/Mails/DownloadFile כבר לא מתנגן ישירות בנגן (MEDIA_ERR 4),
+    // אבל הוא מפנה (redirect) לקישור CDN שכן מתנגן - לכן מבררים את הכתובת הסופית
+    const resolveMediaUrl = async (url) => {
+        try {
+            const controller = new AbortController();
+            const response = await fetch(url, { headers: { Range: 'bytes=0-0' }, signal: controller.signal });
+            const finalUrl = response.url;
+            controller.abort();
+            if (response.ok && finalUrl) return finalUrl;
+        } catch (error) {
+            console.warn('לא ניתן לברר את כתובת המדיה הסופית:', error);
         }
+        return url;
+    };
+
+    const fetchDownloadLink = async (fileId) => {
+        const response = await fetch(API + '/mails/ReactGetDownloadLink', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                folderPathId: null,
+                encryptedMailId: mailId,
+                fileList: fileId,
+                downloadType: 'multi',
+                password: null,
+                isCollection: false,
+                culture: 'en',
+                isProxySuccess: true,
+                uid: null
+            })
+        });
+        if (!response.ok) throw new Error('Failed to fetch download link (' + response.status + ')');
+        return (await response.text()).trim().replace(/^"|"$/g, '');
+    };
+
+    const getMediaUrl = async (file) => {
+        const cached = urlCache.get(file.id);
+        if (cached && Date.now() - cached.time < URL_TTL) return cached.url;
+        let url = null;
+        if (file.type === 'Audio' && file.previewSrc) {
+            url = file.previewSrc;
+        } else {
+            url = await resolveMediaUrl(await fetchDownloadLink(file.id));
+        }
+        urlCache.set(file.id, { url, time: Date.now() });
+        return url;
+    };
+
+    // ---------- עיצוב ----------
+    const injectStyles = () => {
+        if (document.getElementById('jmp-styles')) return;
+        const style = el('style', { id: 'jmp-styles' });
+        style.textContent = `
+        .jmp-overlay {
+            position: fixed; inset: 0; z-index: 2147483000;
+            display: none; align-items: center; justify-content: center;
+            background: rgba(8, 12, 20, .72); backdrop-filter: blur(6px);
+            font-family: Rubik, Roboto, Arial, sans-serif; direction: rtl;
+            animation: jmp-fade .18s ease-out;
+        }
+        .jmp-overlay.jmp-open { display: flex; }
+        @keyframes jmp-fade { from { opacity: 0; } to { opacity: 1; } }
+        @keyframes jmp-pop { from { transform: translateY(12px) scale(.98); opacity: 0; } to { transform: none; opacity: 1; } }
+        .jmp-card {
+            display: flex; width: min(1100px, 94vw); max-height: 90vh;
+            background: #151a24; color: #e8ecf3; border-radius: 16px; overflow: hidden;
+            box-shadow: 0 24px 80px rgba(0,0,0,.55), 0 0 0 1px rgba(255,255,255,.06);
+            animation: jmp-pop .22s ease-out;
+        }
+        .jmp-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
+        .jmp-header {
+            display: flex; align-items: center; gap: 10px; padding: 14px 18px;
+            border-bottom: 1px solid rgba(255,255,255,.07);
+        }
+        .jmp-title { flex: 1; min-width: 0; font-size: 16px; font-weight: 600;
+            white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .jmp-counter { font-size: 12px; color: #8a94a8; white-space: nowrap; }
+        .jmp-stage {
+            position: relative; background: #000; display: flex; align-items: center; justify-content: center;
+            min-height: 220px; flex: 1 1 auto;
+        }
+        .jmp-stage video { width: 100%; max-height: 62vh; display: block; background: #000; }
+        .jmp-stage.jmp-audio { background: linear-gradient(135deg, #1d2a3f, #0f141d); flex-direction: column; padding: 28px 20px; }
+        .jmp-stage audio { width: 100%; max-width: 560px; }
+        .jmp-audio-art {
+            width: 120px; height: 120px; border-radius: 50%; margin-bottom: 20px;
+            background: radial-gradient(circle at 30% 30%, #2ec4d6, #0e7c8c);
+            display: flex; align-items: center; justify-content: center;
+            box-shadow: 0 10px 40px rgba(46,196,214,.35);
+        }
+        .jmp-audio-art .jmp-icon svg { width: 54px; height: 54px; fill: #fff; }
+        .jmp-stage.jmp-playing .jmp-audio-art { animation: jmp-pulse 2.4s ease-in-out infinite; }
+        @keyframes jmp-pulse { 50% { transform: scale(1.06); } }
+        .jmp-loader {
+            position: absolute; inset: 0; display: none; align-items: center; justify-content: center;
+            background: rgba(0,0,0,.35);
+        }
+        .jmp-stage.jmp-loading .jmp-loader { display: flex; }
+        .jmp-loader::after {
+            content: ''; width: 44px; height: 44px; border-radius: 50%;
+            border: 4px solid rgba(255,255,255,.15); border-top-color: #2ec4d6;
+            animation: jmp-spin .8s linear infinite;
+        }
+        @keyframes jmp-spin { to { transform: rotate(360deg); } }
+        .jmp-error { color: #ff8a8a; font-size: 14px; padding: 20px; text-align: center; }
+        .jmp-controls {
+            display: flex; align-items: center; gap: 8px; padding: 12px 18px; flex-wrap: wrap;
+            border-top: 1px solid rgba(255,255,255,.07);
+        }
+        .jmp-spacer { flex: 1; }
+        .jmp-btn {
+            display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+            height: 36px; min-width: 36px; padding: 0 12px; border-radius: 10px; border: 0;
+            background: rgba(255,255,255,.07); color: #e8ecf3; font: inherit; font-size: 13px;
+            cursor: pointer; transition: background .15s, color .15s, transform .1s;
+        }
+        .jmp-btn:hover:not(:disabled) { background: rgba(255,255,255,.14); }
+        .jmp-btn:active:not(:disabled) { transform: scale(.96); }
+        .jmp-btn:disabled { opacity: .35; cursor: default; }
+        .jmp-btn.jmp-icon-only { padding: 0; width: 36px; }
+        .jmp-btn.jmp-active { background: rgba(46,196,214,.2); color: #5ad8e8; }
+        .jmp-btn.jmp-primary { background: #2ec4d6; color: #07262b; font-weight: 600; }
+        .jmp-btn.jmp-primary:hover:not(:disabled) { background: #4fd3e2; }
+        .jmp-icon { display: inline-flex; }
+        .jmp-icon svg { width: 20px; height: 20px; fill: currentColor; }
+        .jmp-select {
+            height: 36px; border-radius: 10px; border: 0; padding: 0 8px;
+            background: rgba(255,255,255,.07); color: #e8ecf3; font: inherit; font-size: 13px; cursor: pointer;
+        }
+        .jmp-select option { background: #151a24; }
+        .jmp-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: #b8c1d3; cursor: pointer; user-select: none; }
+        .jmp-toggle input { accent-color: #2ec4d6; width: 15px; height: 15px; cursor: pointer; }
+        .jmp-hint { font-size: 11px; color: #6c768a; padding: 0 18px 12px; }
+        .jmp-side {
+            width: 300px; flex: 0 0 300px; display: flex; flex-direction: column;
+            background: #10141c; border-inline-start: 1px solid rgba(255,255,255,.07);
+        }
+        .jmp-card.jmp-no-list .jmp-side { display: none; }
+        .jmp-side-head { padding: 14px 16px 10px; font-size: 13px; color: #8a94a8; display: flex; flex-direction: column; gap: 8px; }
+        .jmp-search {
+            height: 34px; border-radius: 9px; border: 1px solid rgba(255,255,255,.08); padding: 0 10px;
+            background: rgba(255,255,255,.04); color: #e8ecf3; font: inherit; font-size: 13px; outline: none;
+        }
+        .jmp-search:focus { border-color: #2ec4d6; }
+        .jmp-list { list-style: none; margin: 0; padding: 0 8px 10px; overflow-y: auto; flex: 1; }
+        .jmp-list::-webkit-scrollbar { width: 8px; }
+        .jmp-list::-webkit-scrollbar-thumb { background: rgba(255,255,255,.12); border-radius: 4px; }
+        .jmp-item {
+            display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 10px;
+            cursor: pointer; font-size: 13px; color: #c9d1e0; transition: background .12s;
+        }
+        .jmp-item:hover { background: rgba(255,255,255,.06); }
+        .jmp-item.jmp-current { background: rgba(46,196,214,.16); color: #fff; }
+        .jmp-item .jmp-icon svg { width: 18px; height: 18px; fill: #6c768a; }
+        .jmp-item.jmp-current .jmp-icon svg { fill: #2ec4d6; }
+        .jmp-item-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .jmp-item-size { font-size: 11px; color: #6c768a; white-space: nowrap; direction: ltr; unicode-bidi: isolate; }
+        .jmp-counter { direction: ltr; unicode-bidi: isolate; }
+        .jmp-item.jmp-seen .jmp-item-name { color: #8a94a8; }
+        @media (max-width: 760px) {
+            .jmp-card { flex-direction: column; max-height: 96vh; }
+            .jmp-side { width: auto; flex: 0 0 auto; max-height: 34vh; border-inline-start: 0; border-top: 1px solid rgba(255,255,255,.07); }
+            .jmp-hint { display: none; }
+        }
+        #jmPlayAllButton {
+            display: inline-flex; align-items: center; gap: 6px; margin-inline-end: 8px;
+        }
+        #jmPlayAllButton .jmp-icon svg { width: 18px; height: 18px; fill: currentColor; }
+        `;
+        document.head.appendChild(style);
+    };
+
+    // ---------- בניית הנגן ----------
+    const ui = {};
+
+    const buildModal = () => {
+        if (ui.overlay) return;
+        injectStyles();
+
+        ui.title = el('div', { class: 'jmp-title' });
+        ui.counter = el('div', { class: 'jmp-counter' });
+        ui.listToggle = el('button', { class: 'jmp-btn jmp-icon-only', title: 'רשימת השמעה' }, [icon('list')]);
+        ui.close = el('button', { class: 'jmp-btn jmp-icon-only', title: 'סגירה (Esc)' }, [icon('close')]);
+        const header = el('div', { class: 'jmp-header' }, [ui.title, ui.counter, ui.listToggle, ui.close]);
+
+        ui.stage = el('div', { class: 'jmp-stage' });
+        ui.loader = el('div', { class: 'jmp-loader' });
+
+        ui.prev = el('button', { class: 'jmp-btn', title: 'הקודם (Shift+←)' }, [icon('prev'), 'הקודם']);
+        ui.next = el('button', { class: 'jmp-btn jmp-primary', title: 'הבא (Shift+→)' }, ['הבא', icon('next')]);
+        ui.rate = el('select', { class: 'jmp-select', title: 'מהירות ניגון' });
+        [0.75, 1, 1.25, 1.5, 1.75, 2].forEach((r) => {
+            const opt = el('option', { value: String(r), text: r + 'x' });
+            if (r === settings.rate) opt.selected = true;
+            ui.rate.appendChild(opt);
+        });
+        ui.shuffle = el('button', { class: 'jmp-btn jmp-icon-only' + (settings.shuffle ? ' jmp-active' : ''), title: 'ערבוב' }, [icon('shuffle')]);
+        ui.autoplay = el('input', { type: 'checkbox' });
+        ui.autoplay.checked = settings.autoplayNext;
+        const autoplayLabel = el('label', { class: 'jmp-toggle', title: 'מעבר אוטומטי לקובץ הבא בסיום' }, [ui.autoplay, 'ניגון רציף']);
+        ui.download = el('button', { class: 'jmp-btn', title: 'הורדת הקובץ הנוכחי' }, [icon('download'), 'הורדה']);
+        const controls = el('div', { class: 'jmp-controls' }, [
+            ui.prev, ui.next, el('div', { class: 'jmp-spacer' }), autoplayLabel, ui.shuffle, ui.rate, ui.download
+        ]);
+        const hint = el('div', { class: 'jmp-hint', text: 'קיצורים: רווח - ניגון/השהיה · ←/→ - 10 שניות · Shift+←/→ - קובץ קודם/הבא · F - מסך מלא · M - השתקה · Esc - סגירה' });
+
+        const main = el('div', { class: 'jmp-main' }, [header, ui.stage, controls, hint]);
+
+        ui.search = el('input', { class: 'jmp-search', type: 'search', placeholder: 'חיפוש בקבצים…' });
+        ui.listCount = el('div');
+        ui.list = el('ul', { class: 'jmp-list' });
+        const side = el('div', { class: 'jmp-side' }, [el('div', { class: 'jmp-side-head' }, [ui.listCount, ui.search]), ui.list]);
+
+        ui.card = el('div', { class: 'jmp-card' + (store.get('hideList', false) ? ' jmp-no-list' : '') }, [main, side]);
+        ui.overlay = el('div', { class: 'jmp-overlay', id: 'jmpOverlay' }, [ui.card]);
+        document.body.appendChild(ui.overlay);
+
+        // אירועים
+        ui.overlay.addEventListener('click', (e) => { if (e.target === ui.overlay) closeModal(); });
+        ui.close.addEventListener('click', closeModal);
+        ui.prev.addEventListener('click', playPrev);
+        ui.next.addEventListener('click', () => playNext(false));
+        ui.listToggle.addEventListener('click', () => {
+            const hidden = ui.card.classList.toggle('jmp-no-list');
+            store.set('hideList', hidden);
+        });
+        ui.rate.addEventListener('change', () => {
+            saveSetting('rate', parseFloat(ui.rate.value));
+            if (mediaEl) mediaEl.playbackRate = settings.rate;
+        });
+        ui.shuffle.addEventListener('click', () => {
+            saveSetting('shuffle', !settings.shuffle);
+            ui.shuffle.classList.toggle('jmp-active', settings.shuffle);
+            updateNav();
+        });
+        ui.autoplay.addEventListener('change', () => saveSetting('autoplayNext', ui.autoplay.checked));
+        ui.download.addEventListener('click', downloadCurrent);
+        ui.search.addEventListener('input', renderList);
+        document.addEventListener('keydown', onKeyDown, true);
+    };
+
+    const renderList = () => {
+        const q = (ui.search.value || '').trim().toLowerCase();
+        ui.list.innerHTML = '';
+        const seen = store.get('seen:' + mailId, []);
+        let shown = 0;
+        playlist.forEach((file, i) => {
+            if (q && !file.name.toLowerCase().includes(q)) return;
+            shown++;
+            const li = el('li', {
+                class: 'jmp-item' + (i === currentIndex ? ' jmp-current' : '') + (seen.includes(file.id) ? ' jmp-seen' : ''),
+                title: file.name
+            }, [
+                icon(file.type === 'Video' ? 'video' : 'audio'),
+                el('span', { class: 'jmp-item-name', text: stripExt(file.name) }),
+                el('span', { class: 'jmp-item-size', text: formatSize(file.size) })
+            ]);
+            li.addEventListener('click', () => playIndex(i));
+            ui.list.appendChild(li);
+        });
+        ui.listCount.textContent = q ? `${shown} מתוך ${playlist.length} קבצים` : `${playlist.length} קבצי מדיה`;
+        const current = ui.list.querySelector('.jmp-current');
+        if (current) current.scrollIntoView({ block: 'nearest' });
+    };
+
+    const markSeen = (id) => {
+        const key = 'seen:' + mailId;
+        const seen = store.get(key, []);
+        if (!seen.includes(id)) { seen.push(id); store.set(key, seen.slice(-2000)); }
+    };
+
+    // ---------- ניווט ----------
+    const nextIndex = () => {
+        if (!playlist.length) return -1;
+        if (settings.shuffle && playlist.length > 1) {
+            let i;
+            do { i = Math.floor(Math.random() * playlist.length); } while (i === currentIndex);
+            return i;
+        }
+        return currentIndex + 1 < playlist.length ? currentIndex + 1 : -1;
+    };
+    const prevIndex = () => (currentIndex - 1 >= 0 ? currentIndex - 1 : -1);
+    const hasNext = () => settings.shuffle ? playlist.length > 1 : currentIndex + 1 < playlist.length;
+    const hasPrev = () => currentIndex > 0;
+
+    function playNext(fromEnded) {
+        if (fromEnded === true && !settings.autoplayNext) return;
+        const i = nextIndex();
+        if (i >= 0) playIndex(i);
+    }
+    function playPrev() {
+        const i = prevIndex();
+        if (i >= 0) playIndex(i);
     }
 
-    // פונקציה להוספת כפתור "Play"
-    function addPlayButton() {
-        const actionGroup = document.querySelector(".mail-actions-container");
-        if (actionGroup) {
-            const playButtonWrapper = document.createElement('button');
-            playButtonWrapper.classList.add('jm-button', 'round-icon-button');
-            playButtonWrapper.title = 'play all';
-            const playButton = document.createElement('img');
-            playButton.src = "https://resources.jumbomail.me/assets/icons/play.svg";
-            playButton.classList.add('jm-icon', 'xl-icon', 'gray-icon', 'clickable-icon');
-            playButtonWrapper.appendChild(playButton);
+    const updateNav = () => {
+        ui.next.disabled = !hasNext();
+        ui.prev.disabled = !hasPrev();
+        if ('mediaSession' in navigator) {
+            navigator.mediaSession.setActionHandler('nexttrack', hasNext() ? () => playNext(false) : null);
+            navigator.mediaSession.setActionHandler('previoustrack', hasPrev() ? playPrev : null);
+        }
+    };
 
-            // יצירת אלמנט ספינר
-            const spinner = document.createElement('div');
-            spinner.classList.add('spinner');
-            spinner.style.display = 'none'; // הסתרת הספינר בהתחלה
-            document.body.appendChild(spinner);
+    // ---------- ניגון ----------
+    const savePosition = () => {
+        if (!mediaEl || currentIndex < 0) return;
+        const file = playlist[currentIndex];
+        const t = mediaEl.currentTime, d = mediaEl.duration;
+        if (!isFinite(d) || d < 60) return; // שומרים מיקום רק לקבצים ארוכים
+        if (t > 5 && t < d - 10) store.set(positionKey(file.id), Math.floor(t));
+        else store.set(positionKey(file.id), 0);
+    };
 
-            playButtonWrapper.onclick = async () => {
+    const stopMedia = () => {
+        if (!mediaEl) return;
+        savePosition();
+        mediaEl.pause();
+        mediaEl.removeAttribute('src');
+        mediaEl.load();
+        mediaEl = null;
+    };
 
-                if (modalLoad) return;
-                modalLoad = true;
+    async function playIndex(i) {
+        const file = playlist[i];
+        if (!file) return;
+        buildModal();
+        openModal();
+        stopMedia();
 
-                // הצגת הספינר
-                spinner.style.display = 'block';
+        currentIndex = i;
+        store.set('last:' + mailId, file.id);
+        const token = ++requestToken;
 
-                await fetchFiles();
-                let currentFile = null;
-                let i = currentIndex;
-                for (i; i < Object.keys(filesData).length; i++) {
-                    const file = filesData[Object.keys(filesData)[i]];
-                    if (file.Type === 'Audio' || file.Type === 'Video') {
-                        currentIndex = i;
-                        currentFile = file;
-                        break;
-                    }
-                }
-                if (!currentFile) {
-                    alert('לא נמצאו קבצי מדיה.');
-                    spinner.style.display = 'none'; // הסתרת הספינר אם לא נמצאו קבצים
-                    return;
-                }
-                if (currentFile.Type === 'Audio') {
-                    showModal(currentFile.Type, currentFile.PreviewSrc, currentFile.Name);
-                } else if (currentFile.Type === 'Video') {
-                    fetchVideoLink(Object.keys(filesData)[currentIndex]).then((videoUrl) => {
-                        if (videoUrl) {
-                            showModal('Video', videoUrl, currentFile.Name);
-                        } else {
-                            alert('לא ניתן להוריד את הוידאו.');
-                        }
-                    });
-                }
+        ui.title.textContent = stripExt(file.name);
+        ui.title.title = file.name;
+        ui.counter.textContent = `${i + 1} / ${playlist.length}`;
+        ui.stage.innerHTML = '';
+        ui.stage.className = 'jmp-stage jmp-loading' + (file.type === 'Audio' ? ' jmp-audio' : '');
+        ui.stage.appendChild(ui.loader);
+        updateNav();
+        renderList();
 
-                // הסתרת הספינר לאחר פתיחת המודל
-                spinner.style.display = 'none';
+        let src;
+        try {
+            src = await getMediaUrl(file);
+        } catch (error) {
+            console.error('שגיאה בקבלת קישור למדיה:', error);
+        }
+        if (token !== requestToken) return; // המשתמש כבר עבר לקובץ אחר
+        if (!src) {
+            ui.stage.classList.remove('jmp-loading');
+            ui.stage.appendChild(el('div', { class: 'jmp-error', text: 'לא ניתן לטעון את הקובץ. נסה שוב או עבור לקובץ הבא.' }));
+            return;
+        }
+        mountMedia(file, src);
+    }
+
+    const mountMedia = (file, src) => {
+        const isVideo = file.type === 'Video';
+        const media = document.createElement(isVideo ? 'video' : 'audio');
+        media.controls = true;
+        media.autoplay = true;
+        media.preload = 'auto';
+        media.playsInline = true;
+        media.title = file.name;
+        media.volume = Math.min(1, Math.max(0, settings.volume));
+        media.muted = store.get('muted', false);
+
+        if (!isVideo) {
+            const art = el('div', { class: 'jmp-audio-art' }, [icon('audio')]);
+            ui.stage.appendChild(art);
+        }
+        ui.stage.appendChild(media);
+        mediaEl = media;
+
+        media.addEventListener('volumechange', () => {
+            saveSetting('volume', media.volume);
+            store.set('muted', media.muted);
+        });
+        media.addEventListener('loadedmetadata', () => {
+            media.playbackRate = settings.rate;
+            const pos = store.get(positionKey(file.id), 0);
+            if (pos && isFinite(media.duration) && pos < media.duration - 10) media.currentTime = pos;
+            if (isVideo && isFullScreen && media.requestFullscreen) {
+                media.requestFullscreen().catch(() => { /* דורש מחווה של המשתמש */ });
             }
-            actionGroup.appendChild(playButtonWrapper);
+        });
+        media.addEventListener('canplay', () => ui.stage.classList.remove('jmp-loading'), { once: true });
+        media.addEventListener('waiting', () => ui.stage.classList.add('jmp-loading'));
+        media.addEventListener('playing', () => {
+            ui.stage.classList.remove('jmp-loading');
+            ui.stage.classList.add('jmp-playing');
+            markSeen(file.id);
+            if (pictureInPicture && isVideo && !document.pictureInPictureElement) {
+                media.requestPictureInPicture().catch(() => { /* ignore */ });
+            }
+        });
+        media.addEventListener('pause', () => { ui.stage.classList.remove('jmp-playing'); savePosition(); });
+        media.addEventListener('enterpictureinpicture', () => { pictureInPicture = true; });
+        media.addEventListener('leavepictureinpicture', () => { pictureInPicture = false; });
+        media.addEventListener('ended', () => {
+            store.set(positionKey(file.id), 0);
+            playNext(true);
+        });
+        media.addEventListener('error', () => {
+            // ייתכן שהקישור פג תוקף - ננסה פעם אחת עם קישור חדש
+            if (!media.dataset.retried && urlCache.has(file.id)) {
+                urlCache.delete(file.id);
+                const token = ++requestToken;
+                getMediaUrl(file).then((fresh) => {
+                    if (token !== requestToken || mediaEl !== media) return;
+                    media.dataset.retried = '1';
+                    media.src = fresh;
+                }).catch(() => { /* ignore */ });
+                return;
+            }
+            ui.stage.classList.remove('jmp-loading');
+            ui.stage.appendChild(el('div', { class: 'jmp-error', text: 'הדפדפן לא מצליח לנגן את הקובץ הזה. אפשר להוריד אותו בכפתור "הורדה".' }));
+        });
+
+        media.src = src;
+
+        if ('mediaSession' in navigator) {
+            try {
+                navigator.mediaSession.metadata = new MediaMetadata({ title: stripExt(file.name), artist: 'JumboMail' });
+            } catch (e) { /* ignore */ }
+        }
+    };
+
+    const downloadCurrent = async () => {
+        const file = playlist[currentIndex];
+        if (!file) return;
+        try {
+            const link = await fetchDownloadLink(file.id);
+            const a = el('a', { href: link, download: file.name });
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+        } catch (error) {
+            console.error('שגיאה בהורדה:', error);
+            alert('ההורדה נכשלה, נסה שוב.');
+        }
+    };
+
+    // ---------- פתיחה / סגירה ----------
+    const openModal = () => {
+        ui.overlay.classList.add('jmp-open');
+        document.documentElement.style.overflow = 'hidden';
+    };
+
+    function closeModal() {
+        if (!ui.overlay) return;
+        ++requestToken;
+        stopMedia();
+        ui.overlay.classList.remove('jmp-open');
+        document.documentElement.style.overflow = '';
+        if ('mediaSession' in navigator) {
+            navigator.mediaSession.setActionHandler('nexttrack', null);
+            navigator.mediaSession.setActionHandler('previoustrack', null);
         }
     }
-    createModal();
 
-    // יצירת MutationObserver כדי להמתין להוספת הסלקטור לדף
-    const observer = new MutationObserver((mutations, obs) => {
-        const actionGroup = document.querySelector(".mail-actions-container");
-        if (actionGroup) {
-            addPlayButton();
-            obs.disconnect(); // הפסקת המעקב לאחר מציאת הסלקטור
+    document.addEventListener('fullscreenchange', () => {
+        if (document.fullscreenElement) isFullScreen = document.fullscreenElement === mediaEl;
+        else if (mediaEl) isFullScreen = false;
+    });
+
+    function onKeyDown(e) {
+        if (!ui.overlay || !ui.overlay.classList.contains('jmp-open')) return;
+        const tag = (e.target.tagName || '').toLowerCase();
+        if (tag === 'input' || tag === 'select' || tag === 'textarea') {
+            if (e.key === 'Escape') e.target.blur();
+            return;
         }
-    });
+        let handled = true;
+        switch (e.key) {
+            case 'Escape': closeModal(); break;
+            case ' ':
+            case 'k':
+                if (mediaEl) mediaEl.paused ? mediaEl.play() : mediaEl.pause();
+                break;
+            case 'ArrowRight':
+                if (e.shiftKey) playNext(false);
+                else if (mediaEl) mediaEl.currentTime = Math.min(mediaEl.duration || 0, mediaEl.currentTime + 10);
+                break;
+            case 'ArrowLeft':
+                if (e.shiftKey) playPrev();
+                else if (mediaEl) mediaEl.currentTime = Math.max(0, mediaEl.currentTime - 10);
+                break;
+            case 'ArrowUp':
+                if (mediaEl) mediaEl.volume = Math.min(1, mediaEl.volume + 0.1);
+                break;
+            case 'ArrowDown':
+                if (mediaEl) mediaEl.volume = Math.max(0, mediaEl.volume - 0.1);
+                break;
+            case 'm': case 'M':
+                if (mediaEl) mediaEl.muted = !mediaEl.muted;
+                break;
+            case 'f': case 'F':
+                if (mediaEl && mediaEl.tagName === 'VIDEO') {
+                    document.fullscreenElement ? document.exitFullscreen() : mediaEl.requestFullscreen();
+                }
+                break;
+            case 'n': case 'N': playNext(false); break;
+            case 'p': case 'P': playPrev(); break;
+            default: handled = false;
+        }
+        if (handled) { e.preventDefault(); e.stopPropagation(); }
+    }
 
-    // הגדרת ה-MutationObserver למעקב אחר שינויים ב-body
-    observer.observe(document.body, {
-        childList: true,
-        subtree: true
-    });
+    window.addEventListener('beforeunload', savePosition);
+
+    // ---------- כפתור "נגן הכל" ----------
+    let busy = false;
+    const onPlayClick = async (btn) => {
+        if (busy) return;
+        busy = true;
+        btn.disabled = true;
+        const label = btn.querySelector('.jmp-label');
+        const oldText = label.textContent;
+        label.textContent = 'טוען…';
+        try {
+            const ok = await loadFiles();
+            if (!ok) { alert('אירעה שגיאה בעת קבלת הקבצים. אנא נסה שוב מאוחר יותר.'); return; }
+            if (!playlist.length) { alert('לא נמצאו קבצי אודיו או וידאו.'); return; }
+            // ממשיכים מהקובץ האחרון שנוגן במייל הזה
+            const lastId = store.get('last:' + mailId, null);
+            let start = currentIndex >= 0 ? currentIndex : playlist.findIndex((f) => f.id === lastId);
+            if (start < 0) start = 0;
+            playIndex(start);
+        } finally {
+            busy = false;
+            btn.disabled = false;
+            label.textContent = oldText;
+        }
+    };
+
+    // JumboMail שינו את מבנה הדף בסוף 2026: .mail-actions-container הוסר,
+    // הכפתורים נמצאים עכשיו ב-.functional-header .download-section
+    const findActionGroup = () =>
+        document.querySelector('.mail-actions-container') ||
+        document.querySelector('.functional-header .download-section') ||
+        document.querySelector('.download-section') ||
+        document.querySelector('.functional-header');
+
+    const addPlayButton = () => {
+        if (document.getElementById('jmPlayAllButton')) return;
+        const group = findActionGroup();
+        if (!group) return;
+        injectStyles();
+        const btn = el('button', { id: 'jmPlayAllButton', type: 'button', class: 'jm-button small-button', title: 'ניגון כל קבצי המדיה (JumboMail Player)' }, [
+            icon('play'), el('span', { class: 'jmp-label', text: 'נגן הכל' })
+        ]);
+        btn.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            onPlayClick(btn);
+        });
+        group.prepend(btn);
+    };
+
+    // React מרנדר מחדש את הכותרת - ממשיכים לעקוב ומחזירים את הכפתור אם נעלם
+    addPlayButton();
+    new MutationObserver(addPlayButton).observe(document.body, { childList: true, subtree: true });
 })();
