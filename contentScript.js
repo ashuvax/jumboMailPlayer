@@ -74,6 +74,8 @@
         shuffle: '<svg viewBox="0 0 24 24"><path d="M10.59 9.17L5.41 4 4 5.41l5.17 5.17 1.42-1.41zM14.5 4l2.04 2.04L4 18.59 5.41 20 17.96 7.46 20 9.5V4h-5.5zm.33 9.41l-1.41 1.41 3.13 3.13L14.5 20H20v-5.5l-2.04 2.04-3.13-3.13z"/></svg>',
         list: '<svg viewBox="0 0 24 24"><path d="M3 13h2v-2H3v2zm0 4h2v-2H3v2zm0-8h2V7H3v2zm4 4h14v-2H7v2zm0 4h14v-2H7v2zM7 7v2h14V7H7z"/></svg>',
         video: '<svg viewBox="0 0 24 24"><path d="M17 10.5V7c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.55 0 1-.45 1-1v-3.5l4 4v-11l-4 4z"/></svg>',
+        resize: '<svg viewBox="0 0 24 24"><path d="M19 12h-2v3h-3v2h5v-5zM7 9h3V7H5v5h2V9zm14-6H3c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm0 16.01H3V4.99h18v14.02z"/></svg>',
+        fullscreen: '<svg viewBox="0 0 24 24"><path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/></svg>',
         audio: '<svg viewBox="0 0 24 24"><path d="M12 3v10.55A4 4 0 1 0 14 17V7h4V3h-6z"/></svg>'
     };
     const icon = (name) => {
@@ -135,7 +137,23 @@
 
     // הקישור של api.jumbomail.me/Mails/DownloadFile כבר לא מתנגן ישירות בנגן (MEDIA_ERR 4),
     // אבל הוא מפנה (redirect) לקישור CDN שכן מתנגן - לכן מבררים את הכתובת הסופית
+    // שלב 1: דרך ה-service worker (לא כפוף ל-CORS; פותר "קובץ שנוגן פעם אחת לא מתנגן שוב")
+    const resolveViaBackground = (url) => new Promise((resolve) => {
+        try {
+            if (!(typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id)) return resolve(null);
+            chrome.runtime.sendMessage({ type: 'jmp:resolveMediaUrl', url }, (response) => {
+                if (chrome.runtime.lastError || !response || !response.url) return resolve(null);
+                resolve(response.url);
+            });
+        } catch (e) {
+            resolve(null);
+        }
+    });
+
     const resolveMediaUrl = async (url) => {
+        const viaBackground = await resolveViaBackground(url);
+        if (viaBackground) return viaBackground;
+        // שלב 2 (גיבוי): fetch רגיל מהדף - עובד רק כשה-CDN מחזיר כותרות CORS
         try {
             const controller = new AbortController();
             const response = await fetch(url, { headers: { Range: 'bytes=0-0' }, signal: controller.signal });
@@ -197,7 +215,8 @@
         @keyframes jmp-fade { from { opacity: 0; } to { opacity: 1; } }
         @keyframes jmp-pop { from { transform: translateY(12px) scale(.98); opacity: 0; } to { transform: none; opacity: 1; } }
         .jmp-card {
-            display: flex; width: min(1100px, 94vw); max-height: 90vh;
+            display: flex; width: min(1700px, 96vw); height: 94vh;
+            transition: width .2s ease, height .2s ease;
             background: #151a24; color: #e8ecf3; border-radius: 16px; overflow: hidden;
             box-shadow: 0 24px 80px rgba(0,0,0,.55), 0 0 0 1px rgba(255,255,255,.06);
             animation: jmp-pop .22s ease-out;
@@ -212,9 +231,14 @@
         .jmp-counter { font-size: 12px; color: #8a94a8; white-space: nowrap; }
         .jmp-stage {
             position: relative; background: #000; display: flex; align-items: center; justify-content: center;
-            min-height: 220px; flex: 1 1 auto;
+            min-height: 0; flex: 1 1 auto; overflow: hidden;
         }
-        .jmp-stage video { width: 100%; max-height: 62vh; display: block; background: #000; }
+        .jmp-stage video { width: 100%; height: 100%; object-fit: contain; display: block; background: #000; }
+        /* מצב קומפקטי */
+        .jmp-card.jmp-compact { width: min(1000px, 94vw); height: min(680px, 90vh); }
+        /* מסך מלא לכל הנגן (כולל רשימת ההשמעה) */
+        .jmp-card:fullscreen { width: 100vw; height: 100vh; border-radius: 0; }
+        .jmp-card:fullscreen .jmp-hint { display: none; }
         .jmp-stage.jmp-audio { background: linear-gradient(135deg, #1d2a3f, #0f141d); flex-direction: column; padding: 28px 20px; }
         .jmp-stage audio { width: 100%; max-width: 560px; }
         .jmp-audio-art {
@@ -237,7 +261,7 @@
             animation: jmp-spin .8s linear infinite;
         }
         @keyframes jmp-spin { to { transform: rotate(360deg); } }
-        .jmp-error { color: #ff8a8a; font-size: 14px; padding: 20px; text-align: center; }
+        .jmp-error { position: absolute; inset: auto 0 50% 0; transform: translateY(50%); margin: 0 auto; max-width: 420px; color: #ffb4b4; font-size: 14px; padding: 14px 18px; text-align: center; background: rgba(40,12,16,.85); border-radius: 12px; }
         .jmp-controls {
             display: flex; align-items: center; gap: 8px; padding: 12px 18px; flex-wrap: wrap;
             border-top: 1px solid rgba(255,255,255,.07);
@@ -277,7 +301,7 @@
             background: rgba(255,255,255,.04); color: #e8ecf3; font: inherit; font-size: 13px; outline: none;
         }
         .jmp-search:focus { border-color: #2ec4d6; }
-        .jmp-list { list-style: none; margin: 0; padding: 0 8px 10px; overflow-y: auto; flex: 1; }
+        .jmp-list { position: relative; overscroll-behavior: contain; list-style: none; margin: 0; padding: 0 8px 10px; overflow-y: auto; flex: 1; }
         .jmp-list::-webkit-scrollbar { width: 8px; }
         .jmp-list::-webkit-scrollbar-thumb { background: rgba(255,255,255,.12); border-radius: 4px; }
         .jmp-item {
@@ -293,7 +317,8 @@
         .jmp-counter { direction: ltr; unicode-bidi: isolate; }
         .jmp-item.jmp-seen .jmp-item-name { color: #8a94a8; }
         @media (max-width: 760px) {
-            .jmp-card { flex-direction: column; max-height: 96vh; }
+            .jmp-card, .jmp-card.jmp-compact { flex-direction: column; width: 100vw; height: 100vh; border-radius: 0; }
+            .jmp-stage { flex: 0 0 auto; aspect-ratio: 16 / 9; }
             .jmp-side { width: auto; flex: 0 0 auto; max-height: 34vh; border-inline-start: 0; border-top: 1px solid rgba(255,255,255,.07); }
             .jmp-hint { display: none; }
         }
@@ -301,6 +326,19 @@
             display: inline-flex; align-items: center; gap: 6px; margin-inline-end: 8px;
         }
         #jmPlayAllButton .jmp-icon svg { width: 18px; height: 18px; fill: currentColor; }
+        /* כפתור ניגון על כל כרטיס קובץ בגלריה */
+        .jmp-has-card-play { position: relative; }
+        .jmp-card-play {
+            position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+            width: 56px; height: 56px; border-radius: 50%; border: 0; padding: 0; z-index: 5;
+            display: flex; align-items: center; justify-content: center; cursor: pointer;
+            background: rgba(21, 26, 36, .78); color: #fff;
+            box-shadow: 0 6px 20px rgba(0,0,0,.35), 0 0 0 2px rgba(255,255,255,.85);
+            transition: transform .15s ease, background .15s ease;
+        }
+        .jmp-card-play svg { width: 30px; height: 30px; fill: currentColor; margin-left: 3px; }
+        .jmp-card-play:hover { background: #2ec4d6; transform: translate(-50%, -50%) scale(1.1); }
+        .jmp-card-play.jmp-now { background: #2ec4d6; }
         `;
         document.head.appendChild(style);
     };
@@ -316,7 +354,9 @@
         ui.counter = el('div', { class: 'jmp-counter' });
         ui.listToggle = el('button', { class: 'jmp-btn jmp-icon-only', title: 'רשימת השמעה' }, [icon('list')]);
         ui.close = el('button', { class: 'jmp-btn jmp-icon-only', title: 'סגירה (Esc)' }, [icon('close')]);
-        const header = el('div', { class: 'jmp-header' }, [ui.title, ui.counter, ui.listToggle, ui.close]);
+        ui.sizeToggle = el('button', { class: 'jmp-btn jmp-icon-only', title: 'הקטנה / הגדלה' }, [icon('resize')]);
+        ui.fullToggle = el('button', { class: 'jmp-btn jmp-icon-only', title: 'מסך מלא לנגן (כולל הרשימה)' }, [icon('fullscreen')]);
+        const header = el('div', { class: 'jmp-header' }, [ui.title, ui.counter, ui.listToggle, ui.sizeToggle, ui.fullToggle, ui.close]);
 
         ui.stage = el('div', { class: 'jmp-stage' });
         ui.loader = el('div', { class: 'jmp-loader' });
@@ -346,18 +386,31 @@
         ui.list = el('ul', { class: 'jmp-list' });
         const side = el('div', { class: 'jmp-side' }, [el('div', { class: 'jmp-side-head' }, [ui.listCount, ui.search]), ui.list]);
 
-        ui.card = el('div', { class: 'jmp-card' + (store.get('hideList', false) ? ' jmp-no-list' : '') }, [main, side]);
+        ui.card = el('div', {
+            class: 'jmp-card' + (store.get('hideList', false) ? ' jmp-no-list' : '') + (store.get('compact', false) ? ' jmp-compact' : '')
+        }, [main, side]);
         ui.overlay = el('div', { class: 'jmp-overlay', id: 'jmpOverlay' }, [ui.card]);
         document.body.appendChild(ui.overlay);
 
         // אירועים
         ui.overlay.addEventListener('click', (e) => { if (e.target === ui.overlay) closeModal(); });
+        // חוסמים גלילה של הדף שמאחורי הנגן (חוץ מרשימת ההשמעה)
+        const blockScroll = (e) => { if (!e.target.closest('.jmp-list')) e.preventDefault(); };
+        ui.overlay.addEventListener('wheel', blockScroll, { passive: false });
+        ui.overlay.addEventListener('touchmove', blockScroll, { passive: false });
         ui.close.addEventListener('click', closeModal);
         ui.prev.addEventListener('click', playPrev);
         ui.next.addEventListener('click', () => playNext(false));
         ui.listToggle.addEventListener('click', () => {
             const hidden = ui.card.classList.toggle('jmp-no-list');
             store.set('hideList', hidden);
+        });
+        ui.sizeToggle.addEventListener('click', () => {
+            store.set('compact', ui.card.classList.toggle('jmp-compact'));
+        });
+        ui.fullToggle.addEventListener('click', () => {
+            if (document.fullscreenElement) document.exitFullscreen();
+            else ui.card.requestFullscreen().catch(() => { /* ignore */ });
         });
         ui.rate.addEventListener('change', () => {
             saveSetting('rate', parseFloat(ui.rate.value));
@@ -395,7 +448,12 @@
         });
         ui.listCount.textContent = q ? `${shown} מתוך ${playlist.length} קבצים` : `${playlist.length} קבצי מדיה`;
         const current = ui.list.querySelector('.jmp-current');
-        if (current) current.scrollIntoView({ block: 'nearest' });
+        if (current) {
+            // גלילה של הרשימה בלבד (scrollIntoView היה גולל גם את הדף שמאחור)
+            const top = current.offsetTop, bottom = top + current.offsetHeight;
+            if (top < ui.list.scrollTop) ui.list.scrollTop = top - 8;
+            else if (bottom > ui.list.scrollTop + ui.list.clientHeight) ui.list.scrollTop = bottom - ui.list.clientHeight + 8;
+        }
     };
 
     const markSeen = (id) => {
@@ -475,6 +533,7 @@
         ui.stage.appendChild(ui.loader);
         updateNav();
         renderList();
+        markNowPlayingCard();
 
         let src;
         try {
@@ -526,6 +585,7 @@
         media.addEventListener('playing', () => {
             ui.stage.classList.remove('jmp-loading');
             ui.stage.classList.add('jmp-playing');
+            ui.stage.querySelectorAll('.jmp-error').forEach((n) => n.remove());
             markSeen(file.id);
             if (pictureInPicture && isVideo && !document.pictureInPictureElement) {
                 media.requestPictureInPicture().catch(() => { /* ignore */ });
@@ -546,6 +606,7 @@
                 getMediaUrl(file).then((fresh) => {
                     if (token !== requestToken || mediaEl !== media) return;
                     media.dataset.retried = '1';
+                    ui.stage.classList.add('jmp-loading');
                     media.src = fresh;
                 }).catch(() => { /* ignore */ });
                 return;
@@ -579,9 +640,15 @@
     };
 
     // ---------- פתיחה / סגירה ----------
+    let savedScroll = null;
     const openModal = () => {
         ui.overlay.classList.add('jmp-open');
-        document.documentElement.style.overflow = 'hidden';
+        // הדף נגלל על ה-body; שינוי overflow מאפס את הגלילה, לכן רק שומרים מיקום
+        if (!savedScroll) {
+            savedScroll = [document.scrollingElement, document.body, ...document.querySelectorAll('div, main, section')]
+                .filter((n) => n && n.scrollTop > 0 && !(ui.overlay && ui.overlay.contains(n)))
+                .map((n) => [n, n.scrollTop]);
+        }
     };
 
     function closeModal() {
@@ -589,7 +656,9 @@
         ++requestToken;
         stopMedia();
         ui.overlay.classList.remove('jmp-open');
-        document.documentElement.style.overflow = '';
+        if (savedScroll) { savedScroll.forEach(([n, top]) => { if (n.scrollTop !== top) n.scrollTop = top; }); savedScroll = null; }
+        if (document.fullscreenElement === ui.card) document.exitFullscreen().catch(() => {});
+        markNowPlayingCard();
         if ('mediaSession' in navigator) {
             navigator.mediaSession.setActionHandler('nexttrack', null);
             navigator.mediaSession.setActionHandler('previoustrack', null);
@@ -695,7 +764,74 @@
         group.prepend(btn);
     };
 
-    // React מרנדר מחדש את הכותרת - ממשיכים לעקוב ומחזירים את הכפתור אם נעלם
+    // ---------- כפתור ניגון לכל קובץ ברשימה שבדף ----------
+    // הכרטיסים בדף לא מכילים את מזהה הקובץ, לכן מתאימים לפי שם הקובץ
+    const cleanName = (s) => (s || '').replace(/[‎‏‪-‮]/g, '').trim();
+    const findPlaylistIndexByName = (name) => {
+        const n = cleanName(name);
+        return playlist.findIndex((f) => cleanName(f.name) === n);
+    };
+
+    const getCardName = (card) => {
+        const footer = card.querySelector('.grid-card-footer, [class*="file-name"], [class*="fileName"]');
+        return footer ? cleanName(footer.textContent) : '';
+    };
+
+    const playFromCard = async (name) => {
+        const ok = await loadFiles();
+        if (!ok) { alert('אירעה שגיאה בעת קבלת הקבצים. אנא נסה שוב מאוחר יותר.'); return; }
+        const i = findPlaylistIndexByName(name);
+        if (i >= 0) playIndex(i);
+    };
+
+    const addCardButtons = () => {
+        if (!filesLoaded || !playlist.length) return;
+        document.querySelectorAll('.grid-item').forEach((card) => {
+            const name = getCardName(card);
+            if (!name) return;
+            const box = card.querySelector('.square-box') || card;
+            let btn = box.querySelector(':scope > .jmp-card-play');
+            // React ממחזר כרטיסים - אם השם השתנה, מעדכנים את הכפתור
+            if (btn && btn.dataset.name === name) return;
+            if (findPlaylistIndexByName(name) < 0) { if (btn) btn.remove(); return; }
+            if (!btn) {
+                btn = el('button', { type: 'button', class: 'jmp-card-play', title: 'ניגון' }, [icon('play')]);
+                ['pointerdown', 'mousedown', 'mouseup', 'touchstart'].forEach((ev) =>
+                    btn.addEventListener(ev, (e) => e.stopPropagation()));
+                btn.addEventListener('click', (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    playFromCard(btn.dataset.name);
+                });
+                box.classList.add('jmp-has-card-play');
+                box.appendChild(btn);
+            }
+            btn.dataset.name = name;
+            btn.title = 'ניגון: ' + name;
+        });
+        markNowPlayingCard();
+    };
+
+    const markNowPlayingCard = () => {
+        const current = playlist[currentIndex];
+        const now = current && ui.overlay && ui.overlay.classList.contains('jmp-open') ? cleanName(current.name) : null;
+        document.querySelectorAll('.jmp-card-play').forEach((b) => b.classList.toggle('jmp-now', b.dataset.name === now));
+    };
+
+    // טוענים את רשימת הקבצים ברקע כדי לדעת על אילו כרטיסים לשים כפתור ניגון
+    loadFiles().then(addCardButtons);
+
+    // React מרנדר מחדש את הדף - ממשיכים לעקוב ומחזירים את הכפתורים אם נעלמו
+    let scheduled = false;
+    const onMutations = () => {
+        if (scheduled) return;
+        scheduled = true;
+        requestAnimationFrame(() => {
+            scheduled = false;
+            addPlayButton();
+            addCardButtons();
+        });
+    };
     addPlayButton();
-    new MutationObserver(addPlayButton).observe(document.body, { childList: true, subtree: true });
+    new MutationObserver(onMutations).observe(document.body, { childList: true, subtree: true, characterData: true });
 })();

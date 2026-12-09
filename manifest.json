@@ -1,12 +1,14 @@
 {
     "manifest_version": 3,
     "name": "JumboMail Player",
-    "version": "3.0.0",
-    "description": "תוסף לניגון והורדת קבצים מ-JumboMail.",
+    "version": "3.1.0",
+    "description": "נגן לקבצי אודיו ווידאו ב-JumboMail: ניגון רציף, רשימת השמעה, ניגון של כל קובץ בנפרד והורדה.",
     "host_permissions": [
-        "https://api.jumbomail.me/*",
-        "https://www.jumbomail.me/*"
+        "https://*.jumbomail.me/*"
     ],
+    "background": {
+        "service_worker": "background.js"
+    },
     "content_scripts": [
         {
             "matches": [
