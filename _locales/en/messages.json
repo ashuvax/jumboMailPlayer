@@ -1,0 +1,10 @@
+{
+    "extName": {
+        "message": "JumboMail Player",
+        "description": "Extension name"
+    },
+    "extDescription": {
+        "message": "Audio and video player for JumboMail: continuous playback, playlist, play any single file and download.",
+        "description": "Extension description (max 132 chars)"
+    }
+}

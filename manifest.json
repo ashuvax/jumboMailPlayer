@@ -1,8 +1,9 @@
 {
     "manifest_version": 3,
-    "name": "JumboMail Player",
-    "version": "3.1.0",
-    "description": "נגן לקבצי אודיו ווידאו ב-JumboMail: ניגון רציף, רשימת השמעה, ניגון של כל קובץ בנפרד והורדה.",
+    "name": "__MSG_extName__",
+    "version": "3.2.0",
+    "description": "__MSG_extDescription__",
+    "default_locale": "en",
     "host_permissions": [
         "https://*.jumbomail.me/*"
     ],

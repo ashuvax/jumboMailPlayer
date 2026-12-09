@@ -10,6 +10,87 @@
     if (!match) return;
     const mailId = match[1];
 
+    // ---------- שפה ----------
+    // לפי שפת הממשק של כרום; עברית אם היא מוגדרת, אחרת אנגלית (ברירת מחדל)
+    const STRINGS = {
+        en: {
+            playAll: 'Play all',
+            playAllTitle: 'Play all media files (JumboMail Player)',
+            loading: 'Loading…',
+            play: 'Play',
+            playNamed: 'Play: {0}',
+            playlist: 'Playlist',
+            close: 'Close (Esc)',
+            resize: 'Smaller / larger',
+            fullscreen: 'Full screen player (with playlist)',
+            prev: 'Previous',
+            prevTitle: 'Previous (Shift+←)',
+            next: 'Next',
+            nextTitle: 'Next (Shift+→)',
+            speed: 'Playback speed',
+            shuffle: 'Shuffle',
+            autoplay: 'Autoplay',
+            autoplayTitle: 'Go to the next file when this one ends',
+            download: 'Download',
+            downloadTitle: 'Download the current file',
+            hint: 'Shortcuts: Space - play/pause · ←/→ - 10 seconds · Shift+←/→ - previous/next file · F - full screen · M - mute · Esc - close',
+            search: 'Search files…',
+            countFiltered: '{0} of {1} files',
+            countAll: '{0} media files',
+            loadError: 'Could not load this file. Try again or skip to the next one.',
+            playError: 'The browser cannot play this file. You can download it with the "Download" button.',
+            downloadError: 'Download failed, please try again.',
+            filesError: 'Could not get the files. Please try again later.',
+            noMedia: 'No audio or video files were found.'
+        },
+        he: {
+            playAll: 'נגן הכל',
+            playAllTitle: 'ניגון כל קבצי המדיה (JumboMail Player)',
+            loading: 'טוען…',
+            play: 'ניגון',
+            playNamed: 'ניגון: {0}',
+            playlist: 'רשימת השמעה',
+            close: 'סגירה (Esc)',
+            resize: 'הקטנה / הגדלה',
+            fullscreen: 'מסך מלא לנגן (כולל הרשימה)',
+            prev: 'הקודם',
+            prevTitle: 'הקודם (Shift+←)',
+            next: 'הבא',
+            nextTitle: 'הבא (Shift+→)',
+            speed: 'מהירות ניגון',
+            shuffle: 'ערבוב',
+            autoplay: 'ניגון רציף',
+            autoplayTitle: 'מעבר אוטומטי לקובץ הבא בסיום',
+            download: 'הורדה',
+            downloadTitle: 'הורדת הקובץ הנוכחי',
+            hint: 'קיצורים: רווח - ניגון/השהיה · ←/→ - 10 שניות · Shift+←/→ - קובץ קודם/הבא · F - מסך מלא · M - השתקה · Esc - סגירה',
+            search: 'חיפוש בקבצים…',
+            countFiltered: '{0} מתוך {1} קבצים',
+            countAll: '{0} קבצי מדיה',
+            loadError: 'לא ניתן לטעון את הקובץ. נסה שוב או עבור לקובץ הבא.',
+            playError: 'הדפדפן לא מצליח לנגן את הקובץ הזה. אפשר להוריד אותו בכפתור "הורדה".',
+            downloadError: 'ההורדה נכשלה, נסה שוב.',
+            filesError: 'אירעה שגיאה בעת קבלת הקבצים. אנא נסה שוב מאוחר יותר.',
+            noMedia: 'לא נמצאו קבצי אודיו או וידאו.'
+        }
+    };
+    const detectLang = () => {
+        let ui = '';
+        try {
+            if (typeof chrome !== 'undefined' && chrome.i18n && chrome.i18n.getUILanguage) ui = chrome.i18n.getUILanguage();
+        } catch (e) { /* ignore */ }
+        if (!ui) ui = navigator.language || 'en';
+        const base = ui.toLowerCase().split(/[-_]/)[0];
+        if (base === 'he' || base === 'iw') return 'he';
+        return STRINGS[base] ? base : 'en';
+    };
+    const LANG = detectLang();
+    const DIR = LANG === 'he' ? 'rtl' : 'ltr';
+    const t = (key, ...args) => {
+        const str = (STRINGS[LANG] && STRINGS[LANG][key]) || STRINGS.en[key] || key;
+        return str.replace(/\{(\d+)\}/g, (m, i) => (args[i] !== undefined ? args[i] : m));
+    };
+
     // ---------- מצב ----------
     let playlist = [];          // [{id, name, type, ext, size, previewSrc}]
     let currentIndex = -1;
@@ -208,10 +289,16 @@
             position: fixed; inset: 0; z-index: 2147483000;
             display: none; align-items: center; justify-content: center;
             background: rgba(8, 12, 20, .72); backdrop-filter: blur(6px);
-            font-family: Rubik, Roboto, Arial, sans-serif; direction: rtl;
+            font-family: Rubik, Roboto, Arial, sans-serif;
             animation: jmp-fade .18s ease-out;
         }
         .jmp-overlay.jmp-open { display: flex; }
+        /* האתר כופה direction על אלמנטים - קובעים במפורש לפי שפת הנגן */
+        .jmp-overlay[dir="ltr"], .jmp-overlay[dir="ltr"] * { direction: ltr; }
+        .jmp-overlay[dir="rtl"], .jmp-overlay[dir="rtl"] * { direction: rtl; }
+        .jmp-item-name { unicode-bidi: plaintext; }
+        .jmp-title { unicode-bidi: plaintext; text-align: start; }
+        .jmp-overlay[dir] .jmp-item-size, .jmp-overlay[dir] .jmp-counter, .jmp-overlay[dir] video { direction: ltr; }
         @keyframes jmp-fade { from { opacity: 0; } to { opacity: 1; } }
         @keyframes jmp-pop { from { transform: translateY(12px) scale(.98); opacity: 0; } to { transform: none; opacity: 1; } }
         .jmp-card {
@@ -281,6 +368,7 @@
         .jmp-btn.jmp-primary { background: #2ec4d6; color: #07262b; font-weight: 600; }
         .jmp-btn.jmp-primary:hover:not(:disabled) { background: #4fd3e2; }
         .jmp-icon { display: inline-flex; }
+        .jmp-overlay[dir="rtl"] .jmp-controls .jmp-icon svg { transform: scaleX(-1); }
         .jmp-icon svg { width: 20px; height: 20px; fill: currentColor; }
         .jmp-select {
             height: 36px; border-radius: 10px; border: 0; padding: 0 8px;
@@ -352,36 +440,36 @@
 
         ui.title = el('div', { class: 'jmp-title' });
         ui.counter = el('div', { class: 'jmp-counter' });
-        ui.listToggle = el('button', { class: 'jmp-btn jmp-icon-only', title: 'רשימת השמעה' }, [icon('list')]);
-        ui.close = el('button', { class: 'jmp-btn jmp-icon-only', title: 'סגירה (Esc)' }, [icon('close')]);
-        ui.sizeToggle = el('button', { class: 'jmp-btn jmp-icon-only', title: 'הקטנה / הגדלה' }, [icon('resize')]);
-        ui.fullToggle = el('button', { class: 'jmp-btn jmp-icon-only', title: 'מסך מלא לנגן (כולל הרשימה)' }, [icon('fullscreen')]);
+        ui.listToggle = el('button', { class: 'jmp-btn jmp-icon-only', title: t('playlist') }, [icon('list')]);
+        ui.close = el('button', { class: 'jmp-btn jmp-icon-only', title: t('close') }, [icon('close')]);
+        ui.sizeToggle = el('button', { class: 'jmp-btn jmp-icon-only', title: t('resize') }, [icon('resize')]);
+        ui.fullToggle = el('button', { class: 'jmp-btn jmp-icon-only', title: t('fullscreen') }, [icon('fullscreen')]);
         const header = el('div', { class: 'jmp-header' }, [ui.title, ui.counter, ui.listToggle, ui.sizeToggle, ui.fullToggle, ui.close]);
 
         ui.stage = el('div', { class: 'jmp-stage' });
         ui.loader = el('div', { class: 'jmp-loader' });
 
-        ui.prev = el('button', { class: 'jmp-btn', title: 'הקודם (Shift+←)' }, [icon('prev'), 'הקודם']);
-        ui.next = el('button', { class: 'jmp-btn jmp-primary', title: 'הבא (Shift+→)' }, ['הבא', icon('next')]);
-        ui.rate = el('select', { class: 'jmp-select', title: 'מהירות ניגון' });
+        ui.prev = el('button', { class: 'jmp-btn', title: t('prevTitle') }, [icon('prev'), t('prev')]);
+        ui.next = el('button', { class: 'jmp-btn jmp-primary', title: t('nextTitle') }, [t('next'), icon('next')]);
+        ui.rate = el('select', { class: 'jmp-select', title: t('speed') });
         [0.75, 1, 1.25, 1.5, 1.75, 2].forEach((r) => {
             const opt = el('option', { value: String(r), text: r + 'x' });
             if (r === settings.rate) opt.selected = true;
             ui.rate.appendChild(opt);
         });
-        ui.shuffle = el('button', { class: 'jmp-btn jmp-icon-only' + (settings.shuffle ? ' jmp-active' : ''), title: 'ערבוב' }, [icon('shuffle')]);
+        ui.shuffle = el('button', { class: 'jmp-btn jmp-icon-only' + (settings.shuffle ? ' jmp-active' : ''), title: t('shuffle') }, [icon('shuffle')]);
         ui.autoplay = el('input', { type: 'checkbox' });
         ui.autoplay.checked = settings.autoplayNext;
-        const autoplayLabel = el('label', { class: 'jmp-toggle', title: 'מעבר אוטומטי לקובץ הבא בסיום' }, [ui.autoplay, 'ניגון רציף']);
-        ui.download = el('button', { class: 'jmp-btn', title: 'הורדת הקובץ הנוכחי' }, [icon('download'), 'הורדה']);
+        const autoplayLabel = el('label', { class: 'jmp-toggle', title: t('autoplayTitle') }, [ui.autoplay, t('autoplay')]);
+        ui.download = el('button', { class: 'jmp-btn', title: t('downloadTitle') }, [icon('download'), t('download')]);
         const controls = el('div', { class: 'jmp-controls' }, [
             ui.prev, ui.next, el('div', { class: 'jmp-spacer' }), autoplayLabel, ui.shuffle, ui.rate, ui.download
         ]);
-        const hint = el('div', { class: 'jmp-hint', text: 'קיצורים: רווח - ניגון/השהיה · ←/→ - 10 שניות · Shift+←/→ - קובץ קודם/הבא · F - מסך מלא · M - השתקה · Esc - סגירה' });
+        const hint = el('div', { class: 'jmp-hint', text: t('hint') });
 
         const main = el('div', { class: 'jmp-main' }, [header, ui.stage, controls, hint]);
 
-        ui.search = el('input', { class: 'jmp-search', type: 'search', placeholder: 'חיפוש בקבצים…' });
+        ui.search = el('input', { class: 'jmp-search', type: 'search', placeholder: t('search') });
         ui.listCount = el('div');
         ui.list = el('ul', { class: 'jmp-list' });
         const side = el('div', { class: 'jmp-side' }, [el('div', { class: 'jmp-side-head' }, [ui.listCount, ui.search]), ui.list]);
@@ -389,7 +477,7 @@
         ui.card = el('div', {
             class: 'jmp-card' + (store.get('hideList', false) ? ' jmp-no-list' : '') + (store.get('compact', false) ? ' jmp-compact' : '')
         }, [main, side]);
-        ui.overlay = el('div', { class: 'jmp-overlay', id: 'jmpOverlay' }, [ui.card]);
+        ui.overlay = el('div', { class: 'jmp-overlay', id: 'jmpOverlay', dir: DIR, lang: LANG }, [ui.card]);
         document.body.appendChild(ui.overlay);
 
         // אירועים
@@ -446,7 +534,7 @@
             li.addEventListener('click', () => playIndex(i));
             ui.list.appendChild(li);
         });
-        ui.listCount.textContent = q ? `${shown} מתוך ${playlist.length} קבצים` : `${playlist.length} קבצי מדיה`;
+        ui.listCount.textContent = q ? t('countFiltered', shown, playlist.length) : t('countAll', playlist.length);
         const current = ui.list.querySelector('.jmp-current');
         if (current) {
             // גלילה של הרשימה בלבד (scrollIntoView היה גולל גם את הדף שמאחור)
@@ -544,7 +632,7 @@
         if (token !== requestToken) return; // המשתמש כבר עבר לקובץ אחר
         if (!src) {
             ui.stage.classList.remove('jmp-loading');
-            ui.stage.appendChild(el('div', { class: 'jmp-error', text: 'לא ניתן לטעון את הקובץ. נסה שוב או עבור לקובץ הבא.' }));
+            ui.stage.appendChild(el('div', { class: 'jmp-error', text: t('loadError') }));
             return;
         }
         mountMedia(file, src);
@@ -612,7 +700,7 @@
                 return;
             }
             ui.stage.classList.remove('jmp-loading');
-            ui.stage.appendChild(el('div', { class: 'jmp-error', text: 'הדפדפן לא מצליח לנגן את הקובץ הזה. אפשר להוריד אותו בכפתור "הורדה".' }));
+            ui.stage.appendChild(el('div', { class: 'jmp-error', text: t('playError') }));
         });
 
         media.src = src;
@@ -635,7 +723,7 @@
             a.remove();
         } catch (error) {
             console.error('שגיאה בהורדה:', error);
-            alert('ההורדה נכשלה, נסה שוב.');
+            alert(t('downloadError'));
         }
     };
 
@@ -723,11 +811,11 @@
         btn.disabled = true;
         const label = btn.querySelector('.jmp-label');
         const oldText = label.textContent;
-        label.textContent = 'טוען…';
+        label.textContent = t('loading');
         try {
             const ok = await loadFiles();
-            if (!ok) { alert('אירעה שגיאה בעת קבלת הקבצים. אנא נסה שוב מאוחר יותר.'); return; }
-            if (!playlist.length) { alert('לא נמצאו קבצי אודיו או וידאו.'); return; }
+            if (!ok) { alert(t('filesError')); return; }
+            if (!playlist.length) { alert(t('noMedia')); return; }
             // ממשיכים מהקובץ האחרון שנוגן במייל הזה
             const lastId = store.get('last:' + mailId, null);
             let start = currentIndex >= 0 ? currentIndex : playlist.findIndex((f) => f.id === lastId);
@@ -753,8 +841,8 @@
         const group = findActionGroup();
         if (!group) return;
         injectStyles();
-        const btn = el('button', { id: 'jmPlayAllButton', type: 'button', class: 'jm-button small-button', title: 'ניגון כל קבצי המדיה (JumboMail Player)' }, [
-            icon('play'), el('span', { class: 'jmp-label', text: 'נגן הכל' })
+        const btn = el('button', { id: 'jmPlayAllButton', type: 'button', class: 'jm-button small-button', title: t('playAllTitle') }, [
+            icon('play'), el('span', { class: 'jmp-label', text: t('playAll') })
         ]);
         btn.addEventListener('click', (e) => {
             e.preventDefault();
@@ -779,7 +867,7 @@
 
     const playFromCard = async (name) => {
         const ok = await loadFiles();
-        if (!ok) { alert('אירעה שגיאה בעת קבלת הקבצים. אנא נסה שוב מאוחר יותר.'); return; }
+        if (!ok) { alert(t('filesError')); return; }
         const i = findPlaylistIndexByName(name);
         if (i >= 0) playIndex(i);
     };
@@ -795,7 +883,7 @@
             if (btn && btn.dataset.name === name) return;
             if (findPlaylistIndexByName(name) < 0) { if (btn) btn.remove(); return; }
             if (!btn) {
-                btn = el('button', { type: 'button', class: 'jmp-card-play', title: 'ניגון' }, [icon('play')]);
+                btn = el('button', { type: 'button', class: 'jmp-card-play', title: t('play') }, [icon('play')]);
                 ['pointerdown', 'mousedown', 'mouseup', 'touchstart'].forEach((ev) =>
                     btn.addEventListener(ev, (e) => e.stopPropagation()));
                 btn.addEventListener('click', (e) => {
@@ -807,7 +895,7 @@
                 box.appendChild(btn);
             }
             btn.dataset.name = name;
-            btn.title = 'ניגון: ' + name;
+            btn.title = t('playNamed', name);
         });
         markNowPlayingCard();
     };
