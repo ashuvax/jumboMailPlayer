@@ -41,7 +41,8 @@
             playError: 'The browser cannot play this file. You can download it with the "Download" button.',
             downloadError: 'Download failed, please try again.',
             filesError: 'Could not get the files. Please try again later.',
-            noMedia: 'No audio or video files were found.'
+            noMedia: 'No audio or video files were found.',
+            playThis: 'Play this file'
         },
         he: {
             playAll: 'נגן הכל',
@@ -71,7 +72,8 @@
             playError: 'הדפדפן לא מצליח לנגן את הקובץ הזה. אפשר להוריד אותו בכפתור "הורדה".',
             downloadError: 'ההורדה נכשלה, נסה שוב.',
             filesError: 'אירעה שגיאה בעת קבלת הקבצים. אנא נסה שוב מאוחר יותר.',
-            noMedia: 'לא נמצאו קבצי אודיו או וידאו.'
+            noMedia: 'לא נמצאו קבצי אודיו או וידאו.',
+            playThis: 'נגן את הקובץ הזה'
         }
     };
     const detectLang = () => {
@@ -165,52 +167,115 @@
         return span;
     };
 
+    // ---------- גיבוי: קבצים מתוך תשובות ה-API שהאתר עצמו קיבל (pageHook.js) ----------
+    const MEDIA_EXT = /\.(mp4|m4v|mov|webm|mkv|avi|3gp|mp3|m4a|aac|wav|ogg|oga|opus|flac|wma)$/i;
+    const AUDIO_EXT = /\.(mp3|m4a|aac|wav|ogg|oga|opus|flac|wma)$/i;
+    const harvested = new Map(); // id -> file
+    const harvest = (data, depth = 0) => {
+        if (!data || typeof data !== 'object' || depth > 8) return;
+        if (Array.isArray(data)) { data.forEach((x) => harvest(x, depth + 1)); return; }
+        const name = data.Name || data.name || data.fileName || data.FileName || data.title;
+        const id = data.id ?? data.Id ?? data.fileId ?? data.FileId ?? data.encryptedFileId;
+        if (typeof name === 'string' && MEDIA_EXT.test(name) && id !== undefined && id !== null && typeof id !== 'object') {
+            if (!harvested.has(String(id))) {
+                harvested.set(String(id), toFile(data, id));
+            }
+        }
+        Object.entries(data).forEach(([k, v]) => {
+            if (v && typeof v === 'object') {
+                // מבנה של מפה {"<id>": {...}} כמו ב-ReactGetMailFiles
+                if (!Array.isArray(v) && /^\d+$/.test(k) && (v.Name || v.name) && v.id === undefined && v.Id === undefined) harvest({ ...v, id: k }, depth + 1);
+                else harvest(v, depth + 1);
+            }
+        });
+    };
+    window.addEventListener('message', (e) => {
+        if (e.source !== window || !e.data || e.data.__jmp !== 'api') return;
+        const before = harvested.size;
+        try { harvest(e.data.data); } catch (err) { /* ignore */ }
+        if (harvested.size > before && !filesLoaded) loadFiles();
+    });
+
     // ---------- API ----------
-    const fetchFilesPage = async (page) => {
-        const response = await fetch(API + '/Mails/ReactGetMailFiles', {
+    // JumboMail מחליפים API מדי פעם. מנסים כמה מקורות לפי הסדר, והראשון שמחזיר קבצים מנצח:
+    //   1. ReactGetGalleryFiles (ה-API החדש, דצמבר 2026)  2. ReactGetMailFiles (הישן)
+    //   3. מה שנאסף מתשובות ה-API שהאתר עצמו קיבל (pageHook.js)
+    const postJson = async (fn, body) => {
+        const response = await fetch(API + '/Mails/' + fn, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                encryptedMailId: mailId,
-                page,
-                perPage: PER_PAGE,
-                sortAsc: true,
-                sortBy: 'Name',
-                folderId: null,
-                password: null,
-                search: '',
-                contributorsFilter: [],
-                foldersStructured: false
-            })
+            body: JSON.stringify(body)
         });
-        if (!response.ok) throw new Error('Failed to fetch files (' + response.status + ')');
-        const data = await response.json();
-        return data.files || {};
+        if (!response.ok) throw new Error(fn + ' failed (' + response.status + ')');
+        return response.json();
+    };
+    const toFile = (f, id) => {
+        const name = f.Name || f.name || f.fileName || f.FileName || '';
+        const ext = (f.Extention || f.extension || f.Extension || name.split('.').pop() || '').toLowerCase();
+        let type = String(f.Type || f.type || '');
+        if (/audio/i.test(type)) type = 'Audio';
+        else if (/video/i.test(type)) type = 'Video';
+        else if (AUDIO_EXT.test(name)) type = 'Audio';
+        else if (MEDIA_EXT.test(name)) type = 'Video';
+        return { id: String(id ?? f.id ?? f.Id ?? f.fileId), name, type, ext, size: f.Size ?? f.size, previewSrc: f.PreviewSrc || f.previewSrc || null };
+    };
+    const SOURCES = [
+        {
+            name: 'ReactGetGalleryFiles',
+            page: async (page) => {
+                const data = await postJson('ReactGetGalleryFiles', {
+                    encryptedMailId: mailId, isCollection: false, folderId: null,
+                    page, perPage: PER_PAGE, sortBy: 'name', sortAsc: true
+                });
+                if (!data || !Array.isArray(data.items)) throw new Error('unexpected response');
+                return data.items.map((f) => toFile(f));
+            }
+        },
+        {
+            name: 'ReactGetMailFiles',
+            page: async (page) => {
+                const data = await postJson('ReactGetMailFiles', {
+                    encryptedMailId: mailId, page, perPage: PER_PAGE, sortAsc: true, sortBy: 'Name',
+                    folderId: null, password: null, search: '', contributorsFilter: [], foldersStructured: false
+                });
+                if (!data || typeof data.files !== 'object' || data.files === null) throw new Error('unexpected response');
+                return Object.entries(data.files).map(([id, f]) => toFile(f, id));
+            }
+        }
+    ];
+    const fetchAllFrom = async (source) => {
+        const all = [];
+        for (let page = 1; page <= 50; page++) {
+            const items = await source.page(page);
+            all.push(...items);
+            if (items.length < PER_PAGE) break;
+        }
+        return all;
     };
 
     const loadFiles = () => {
         if (filesLoaded) return Promise.resolve(true);
         if (loadingFiles) return loadingFiles;
         loadingFiles = (async () => {
-            const all = [];
-            for (let page = 1; page <= 50; page++) {
-                const files = await fetchFilesPage(page);
-                const entries = Object.entries(files);
-                entries.forEach(([id, f]) => all.push({
-                    id,
-                    name: f.Name,
-                    type: f.Type,
-                    ext: (f.Extention || '').toLowerCase(),
-                    size: f.Size,
-                    previewSrc: f.PreviewSrc
-                }));
-                if (entries.length < PER_PAGE) break;
+            let all = null;
+            for (const source of SOURCES) {
+                try {
+                    const files = await fetchAllFrom(source);
+                    if (files.length) { all = files; break; }
+                } catch (error) {
+                    console.warn('JumboMail Player: ' + source.name + ': ' + (error.message || error));
+                }
             }
-            playlist = all.filter((f) => f.type === 'Audio' || f.type === 'Video');
+            if (!all && harvested.size) all = [...harvested.values()];
+            if (!all) return false;
+            const seenIds = new Set();
+            playlist = all
+                .filter((f) => (f.type === 'Audio' || f.type === 'Video') && !seenIds.has(f.id) && seenIds.add(f.id))
+                .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
             filesLoaded = true;
             return true;
         })().catch((error) => {
-            console.error('שגיאה בקבלת הקבצים:', error);
+            console.error('JumboMail Player:', error);
             return false;
         }).finally(() => { loadingFiles = null; });
         return loadingFiles;
@@ -410,12 +475,31 @@
             .jmp-side { width: auto; flex: 0 0 auto; max-height: 34vh; border-inline-start: 0; border-top: 1px solid rgba(255,255,255,.07); }
             .jmp-hint { display: none; }
         }
-        #jmPlayAllButton {
-            display: inline-flex; align-items: center; gap: 6px; margin-inline-end: 8px;
+        /* כפתור "נגן הכל" - עיצוב עצמאי, לא תלוי ב-CSS של האתר */
+        .jmp-playall {
+            display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+            height: 40px; padding: 0 18px; margin-inline-end: 8px; border: 0; border-radius: 999px;
+            background: #2ec4d6; color: #07262b; font: 600 14px Rubik, Roboto, Arial, sans-serif;
+            cursor: pointer; white-space: nowrap; flex: 0 0 auto; box-sizing: border-box;
+            box-shadow: 0 2px 8px rgba(46,196,214,.35); transition: background .15s, transform .1s;
         }
-        #jmPlayAllButton .jmp-icon svg { width: 18px; height: 18px; fill: currentColor; }
+        .jmp-playall:hover:not(:disabled) { background: #4fd3e2; }
+        .jmp-playall:active:not(:disabled) { transform: scale(.97); }
+        .jmp-playall:disabled { opacity: .7; cursor: progress; }
+        .jmp-playall .jmp-icon svg { width: 18px; height: 18px; fill: currentColor; }
+        .jmp-playall.jmp-fab {
+            position: fixed; z-index: 2147482000; bottom: 24px; inset-inline-start: 24px; height: 48px; padding: 0 22px;
+            box-shadow: 0 8px 28px rgba(0,0,0,.3);
+        }
+        .jmp-viewer-play {
+            position: fixed; z-index: 2147482500; left: 50%; bottom: 12%; transform: translateX(-50%);
+            display: inline-flex; align-items: center; gap: 8px; height: 52px; padding: 0 26px; border: 0; border-radius: 999px;
+            background: #2ec4d6; color: #07262b; font: 600 16px Rubik, Roboto, Arial, sans-serif; cursor: pointer;
+            box-shadow: 0 10px 34px rgba(0,0,0,.45);
+        }
+        .jmp-viewer-play:hover { background: #4fd3e2; }
+        .jmp-viewer-play .jmp-icon svg { width: 22px; height: 22px; fill: currentColor; }
         /* כפתור ניגון על כל כרטיס קובץ בגלריה */
-        .jmp-has-card-play { position: relative; }
         .jmp-card-play {
             position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
             width: 56px; height: 56px; border-radius: 50%; border: 0; padding: 0; z-index: 5;
@@ -427,6 +511,8 @@
         .jmp-card-play svg { width: 30px; height: 30px; fill: currentColor; margin-left: 3px; }
         .jmp-card-play:hover { background: #2ec4d6; transform: translate(-50%, -50%) scale(1.1); }
         .jmp-card-play.jmp-now { background: #2ec4d6; }
+        .jmp-card-play.jmp-small { width: 40px; height: 40px; }
+        .jmp-card-play.jmp-small svg { width: 22px; height: 22px; }
         `;
         document.head.appendChild(style);
     };
@@ -810,8 +896,8 @@
         busy = true;
         btn.disabled = true;
         const label = btn.querySelector('.jmp-label');
-        const oldText = label.textContent;
-        label.textContent = t('loading');
+        const oldText = label ? label.textContent : '';
+        if (label) label.textContent = t('loading');
         try {
             const ok = await loadFiles();
             if (!ok) { alert(t('filesError')); return; }
@@ -824,102 +910,276 @@
         } finally {
             busy = false;
             btn.disabled = false;
-            label.textContent = oldText;
+            if (label) label.textContent = oldText;
         }
     };
 
-    // JumboMail שינו את מבנה הדף בסוף 2026: .mail-actions-container הוסר,
-    // הכפתורים נמצאים עכשיו ב-.functional-header .download-section
-    const findActionGroup = () =>
-        document.querySelector('.mail-actions-container') ||
-        document.querySelector('.functional-header .download-section') ||
-        document.querySelector('.download-section') ||
-        document.querySelector('.functional-header');
+    // ======================================================================
+    // זיהוי אלמנטים בדף בלי להסתמך על שמות class.
+    // JumboMail מחליפים את מבנה הדף מדי פעם (בדצמבר 2026 עברו ל-CSS Modules עם
+    // שמות class אקראיים), לכן מזהים לפי מה שהמשתמש רואה: טקסט, תפקיד, ושמות קבצים.
+    // ======================================================================
 
-    const addPlayButton = () => {
-        if (document.getElementById('jmPlayAllButton')) return;
-        const group = findActionGroup();
-        if (!group) return;
-        injectStyles();
-        const btn = el('button', { id: 'jmPlayAllButton', type: 'button', class: 'jm-button small-button', title: t('playAllTitle') }, [
-            icon('play'), el('span', { class: 'jmp-label', text: t('playAll') })
-        ]);
+    const isOurs = (node) => !!(node && node.closest && node.closest('#jmpOverlay, .jmp-ui'));
+    const isVisible = (node) => {
+        if (!node || !node.getBoundingClientRect) return false;
+        const r = node.getBoundingClientRect();
+        if (r.width < 4 || r.height < 4) return false;
+        const s = getComputedStyle(node);
+        return s.visibility !== 'hidden' && s.display !== 'none' && parseFloat(s.opacity || '1') > 0.05;
+    };
+    const cleanName = (s) => (s || '').replace(/[‎‏‪-‮⁦-⁩]/g, '')
+        .replace(/''|״|[“”]/g, '"').replace(/[׳‘’]/g, "'").replace(/\s+/g, ' ').trim();
+    const nameIndex = () => {
+        const map = new Map();
+        playlist.forEach((f, i) => {
+            const n = cleanName(f.name);
+            if (!map.has(n)) map.set(n, i);
+            const noExt = stripExt(n);
+            if (noExt && !map.has(noExt)) map.set(noExt, i);
+        });
+        return map;
+    };
+
+    // חלון קופץ = אב עם position:fixed שמכסה את רוב המסך
+    const isInOverlayLayer = (node) => {
+        for (let n = node; n && n !== document.body; n = n.parentElement) {
+            if (getComputedStyle(n).position !== 'fixed') continue;
+            const r = n.getBoundingClientRect();
+            if (r.width > window.innerWidth * 0.6 && r.height > window.innerHeight * 0.6) return 1;
+        }
+        return 0;
+    };
+
+    // --- מציאת כפתור ההורדה הראשי של המייל (לפי טקסט / aria / title) ---
+    const DOWNLOAD_WORDS = /^(download( all)?|הורדה|הורד(ה)? הכל|הורד|télécharger|descargar|herunterladen|скачать)$/i;
+    const findDownloadAnchor = () => {
+        const names = nameIndex();
+        const candidates = [...document.querySelectorAll('button, a, [role="button"]')].filter((b) => {
+            if (isOurs(b) || !isVisible(b)) return false;
+            const label = cleanName(b.innerText || b.getAttribute('aria-label') || b.getAttribute('title') || '');
+            if (!DOWNLOAD_WORDS.test(label)) return false;
+            // לא כפתור הורדה של קובץ בודד: אסור שבסביבה הקרובה יופיע שם של קובץ
+            const box = b.parentElement && b.parentElement.parentElement;
+            const text = cleanName(box ? box.innerText : '');
+            for (const n of names.keys()) if (n.length > 3 && text.includes(n)) return false;
+            return true;
+        });
+        // מעדיפים כפתור שלא נמצא בחלון קופץ (כמו הצפייה בקובץ של האתר), ואז את הגבוה ביותר
+        candidates.sort((a, b) => (isInOverlayLayer(a) - isInOverlayLayer(b)) ||
+            (a.getBoundingClientRect().top - b.getBoundingClientRect().top));
+        return candidates[0] || null;
+    };
+
+    const makePlayAllButton = (floating) => {
+        const btn = el('button', {
+            id: 'jmPlayAllButton',
+            type: 'button',
+            class: 'jmp-ui jmp-playall' + (floating ? ' jmp-fab' : ''),
+            title: t('playAllTitle'),
+            dir: DIR
+        }, [icon('play'), el('span', { class: 'jmp-label', text: t('playAll') })]);
+        ['pointerdown', 'mousedown', 'mouseup', 'touchstart'].forEach((ev) => btn.addEventListener(ev, (e) => e.stopPropagation()));
         btn.addEventListener('click', (e) => {
             e.preventDefault();
             e.stopPropagation();
             onPlayClick(btn);
         });
-        group.prepend(btn);
+        return btn;
     };
 
-    // ---------- כפתור ניגון לכל קובץ ברשימה שבדף ----------
-    // הכרטיסים בדף לא מכילים את מזהה הקובץ, לכן מתאימים לפי שם הקובץ
-    const cleanName = (s) => (s || '').replace(/[‎‏‪-‮]/g, '').trim();
-    const findPlaylistIndexByName = (name) => {
-        const n = cleanName(name);
-        return playlist.findIndex((f) => cleanName(f.name) === n);
+    const startedAt = Date.now();
+    const addPlayButton = () => {
+        injectStyles();
+        const existing = document.getElementById('jmPlayAllButton');
+        const anchor = findDownloadAnchor();
+        if (anchor) {
+            // יש סרגל פעולות - הכפתור צמוד לכפתור ההורדה
+            if (existing && !existing.classList.contains('jmp-fab') && existing.nextElementSibling === anchor) return;
+            if (existing) existing.remove();
+            const btn = makePlayAllButton(false);
+            const h = anchor.getBoundingClientRect().height;
+            if (h >= 24 && h <= 64) btn.style.height = Math.round(h) + 'px';
+            anchor.parentElement.insertBefore(btn, anchor);
+            return;
+        }
+        if (existing) {
+            if (existing.isConnected) return;
+        }
+        // לא נמצא סרגל פעולות (אחרי כמה שניות) - כפתור צף שתמיד עובד
+        if (Date.now() - startedAt > 3500 && !document.getElementById('jmPlayAllButton')) {
+            document.body.appendChild(makePlayAllButton(true));
+        }
     };
 
-    const getCardName = (card) => {
-        const footer = card.querySelector('.grid-card-footer, [class*="file-name"], [class*="fileName"]');
-        return footer ? cleanName(footer.textContent) : '';
-    };
-
-    const playFromCard = async (name) => {
+    // --- כפתור ניגון על כל כרטיס קובץ: מוצאים את שם הקובץ בטקסט של הדף ---
+    const playByIndex = async (i) => {
         const ok = await loadFiles();
         if (!ok) { alert(t('filesError')); return; }
-        const i = findPlaylistIndexByName(name);
-        if (i >= 0) playIndex(i);
+        if (playlist[i]) playIndex(i);
+    };
+
+    const isInFixedLayer = (node) => {
+        for (let n = node; n && n !== document.body; n = n.parentElement) {
+            const pos = getComputedStyle(n).position;
+            if (pos === 'fixed') return true;
+        }
+        return false;
+    };
+
+    // עולים מאלמנט הטקסט עד ה"כרטיס": האב הגדול ביותר שעדיין מכיל רק את הקובץ הזה
+    const findCardFor = (textEl, names, ownName) => {
+        const vw = window.innerWidth, vh = window.innerHeight;
+        let card = null;
+        for (let n = textEl; n && n !== document.body; n = n.parentElement) {
+            const r = n.getBoundingClientRect();
+            // לא עולים לקונטיינרים של הדף כולו (בתצוגת רשימה השורות רחבות, לכן הגבול העיקרי הוא גובה)
+            if (r.height > Math.min(vh * 0.6, 520) || r.width >= vw * 0.99) break;
+            const playAll = document.getElementById('jmPlayAllButton');
+            if (playAll && n.contains(playAll)) break;
+            const text = cleanName(n.innerText || '');
+            let other = false;
+            for (const nm of names.keys()) {
+                if (nm !== ownName && stripExt(nm) !== stripExt(ownName) && nm.length > 3 && text.includes(nm)) { other = true; break; }
+            }
+            if (other) break;
+            card = n;
+        }
+        if (!card) return null;
+        const r = card.getBoundingClientRect();
+        return r.width >= 90 && r.height >= 40 ? card : null;
     };
 
     const addCardButtons = () => {
         if (!filesLoaded || !playlist.length) return;
-        document.querySelectorAll('.grid-item').forEach((card) => {
-            const name = getCardName(card);
-            if (!name) return;
-            const box = card.querySelector('.square-box') || card;
-            let btn = box.querySelector(':scope > .jmp-card-play');
-            // React ממחזר כרטיסים - אם השם השתנה, מעדכנים את הכפתור
-            if (btn && btn.dataset.name === name) return;
-            if (findPlaylistIndexByName(name) < 0) { if (btn) btn.remove(); return; }
+        injectStyles();
+        const names = nameIndex();
+        const seen = new Set();
+        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+            acceptNode: (node) => {
+                const p = node.parentElement;
+                if (!p || isOurs(p) || /^(SCRIPT|STYLE|NOSCRIPT|TEXTAREA|OPTION)$/.test(p.tagName)) return NodeFilter.FILTER_REJECT;
+                return names.has(cleanName(node.nodeValue)) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+            }
+        });
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+            const name = cleanName(node.nodeValue);
+            const index = names.get(name);
+            const textEl = node.parentElement;
+            const marked = textEl.closest('[data-jmp-card]');
+            if (marked && marked.dataset.jmpCard === String(index) && marked.querySelector(':scope > .jmp-card-play')) { seen.add(marked); continue; }
+            if (!isVisible(textEl) || isInFixedLayer(textEl)) continue; // לא בתוך חלונות קופצים (כמו הצפייה של האתר)
+            const card = findCardFor(textEl, names, name);
+            if (!card || seen.has(card)) continue;
+            seen.add(card);
+            let btn = card.querySelector(':scope > .jmp-card-play');
+            if (btn && btn.dataset.index === String(index)) continue;
             if (!btn) {
-                btn = el('button', { type: 'button', class: 'jmp-card-play', title: t('play') }, [icon('play')]);
-                ['pointerdown', 'mousedown', 'mouseup', 'touchstart'].forEach((ev) =>
-                    btn.addEventListener(ev, (e) => e.stopPropagation()));
+                btn = el('button', { type: 'button', class: 'jmp-ui jmp-card-play' }, [icon('play')]);
+                ['pointerdown', 'mousedown', 'mouseup', 'touchstart'].forEach((ev) => btn.addEventListener(ev, (e) => e.stopPropagation()));
                 btn.addEventListener('click', (e) => {
                     e.preventDefault();
                     e.stopPropagation();
-                    playFromCard(btn.dataset.name);
+                    playByIndex(Number(btn.dataset.index));
                 });
-                box.classList.add('jmp-has-card-play');
-                box.appendChild(btn);
+                if (getComputedStyle(card).position === 'static') card.style.position = 'relative';
+                card.appendChild(btn);
             }
-            btn.dataset.name = name;
-            btn.title = t('playNamed', name);
-        });
+            // ממקמים במרכז אזור התמונה (מעל שורת השם)
+            const cr = card.getBoundingClientRect(), tr = textEl.getBoundingClientRect();
+            const wide = cr.width > cr.height * 2.2; // תצוגת רשימה: התמונה לצד השם
+            btn.classList.toggle('jmp-small', wide || cr.height < 110);
+            if (wide) {
+                // מחפשים את התמונה הממוזערת: האלמנט הגדול ביותר בכרטיס שנמצא לצד השם
+                let thumb = null, best = 0;
+                card.querySelectorAll('*').forEach((c) => {
+                    if (isOurs(c)) return;
+                    const r = c.getBoundingClientRect();
+                    if (r.width < 50 || r.height < 36) return;
+                    if (r.right > tr.left + 2 && r.left < tr.right - 2) return; // חופף לשם
+                    const area = r.width * r.height;
+                    if (area > best && r.width < cr.width * 0.5) { best = area; thumb = r; }
+                });
+                if (thumb) {
+                    btn.style.left = Math.round(thumb.left - cr.left + thumb.width / 2) + 'px';
+                    btn.style.top = Math.round(thumb.top - cr.top + thumb.height / 2) + 'px';
+                } else {
+                    const gapStart = tr.left - cr.left, gapEnd = cr.right - tr.right;
+                    const x = gapStart >= gapEnd ? gapStart / 2 : cr.width - gapEnd / 2;
+                    btn.style.left = Math.round(Math.max(24, Math.min(cr.width - 24, x))) + 'px';
+                    btn.style.top = Math.round(cr.height / 2) + 'px';
+                }
+            } else {
+                const thumbBottom = tr.top > cr.top + 40 ? tr.top - cr.top : cr.height;
+                btn.style.left = '50%';
+                btn.style.top = Math.max(28, Math.round(thumbBottom / 2)) + 'px';
+            }
+            btn.dataset.index = String(index);
+            card.dataset.jmpCard = String(index);
+            btn.title = t('playNamed', playlist[index].name);
+        }
         markNowPlayingCard();
     };
 
     const markNowPlayingCard = () => {
-        const current = playlist[currentIndex];
-        const now = current && ui.overlay && ui.overlay.classList.contains('jmp-open') ? cleanName(current.name) : null;
-        document.querySelectorAll('.jmp-card-play').forEach((b) => b.classList.toggle('jmp-now', b.dataset.name === now));
+        const open = !!(ui.overlay && ui.overlay.classList.contains('jmp-open'));
+        document.querySelectorAll('.jmp-card-play').forEach((b) =>
+            b.classList.toggle('jmp-now', open && Number(b.dataset.index) === currentIndex));
+        updateViewerButton();
+    };
+
+    // --- תצוגת הקובץ של האתר עצמו (/gallery/<mail>/<fileId>) - "אין תצוגה מקדימה" ---
+    const viewerFileId = () => {
+        const m = location.pathname.match(/gallery\/[A-Za-z0-9=]+\/([A-Za-z0-9_-]+)/);
+        return m ? m[1] : null;
+    };
+    const updateViewerButton = () => {
+        const id = viewerFileId();
+        const i = id && filesLoaded ? playlist.findIndex((f) => String(f.id) === id) : -1;
+        let btn = document.getElementById('jmpViewerPlay');
+        const playerOpen = ui.overlay && ui.overlay.classList.contains('jmp-open');
+        if (i < 0 || playerOpen) { if (btn) btn.remove(); return; }
+        if (btn && btn.dataset.index === String(i)) return;
+        if (!btn) {
+            btn = el('button', { id: 'jmpViewerPlay', type: 'button', class: 'jmp-ui jmp-viewer-play', dir: DIR }, [icon('play'), el('span', { text: t('playThis') })]);
+            ['pointerdown', 'mousedown', 'mouseup', 'touchstart'].forEach((ev) => btn.addEventListener(ev, (e) => e.stopPropagation()));
+            btn.addEventListener('click', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                playByIndex(Number(btn.dataset.index));
+            });
+            document.body.appendChild(btn);
+        }
+        btn.dataset.index = String(i);
+        btn.title = t('playNamed', playlist[i].name);
     };
 
     // טוענים את רשימת הקבצים ברקע כדי לדעת על אילו כרטיסים לשים כפתור ניגון
-    loadFiles().then(addCardButtons);
+    loadFiles().then(() => { addCardButtons(); updateViewerButton(); });
 
-    // React מרנדר מחדש את הדף - ממשיכים לעקוב ומחזירים את הכפתורים אם נעלמו
+    // האתר מרנדר מחדש ומחליף כתובות (SPA) - ממשיכים לעקוב ומחזירים את הכפתורים אם נעלמו
     let scheduled = false;
-    const onMutations = () => {
+    const refresh = () => {
         if (scheduled) return;
         scheduled = true;
-        requestAnimationFrame(() => {
+        setTimeout(() => {
             scheduled = false;
-            addPlayButton();
-            addCardButtons();
-        });
+            try {
+                addPlayButton();
+                addCardButtons();
+                updateViewerButton();
+            } catch (e) {
+                console.warn('JumboMail Player:', e);
+            }
+        }, 150);
     };
-    addPlayButton();
-    new MutationObserver(onMutations).observe(document.body, { childList: true, subtree: true, characterData: true });
+    refresh();
+    new MutationObserver((mutations) => {
+        // מתעלמים משינויים שהתוסף עצמו עשה
+        if (mutations.every((m) => isOurs(m.target))) return;
+        refresh();
+    }).observe(document.body, { childList: true, subtree: true, characterData: true });
+    window.addEventListener('popstate', refresh);
+    window.addEventListener('resize', refresh);
+    setInterval(refresh, 2000); // רשת ביטחון לשינויי כתובת ב-pushState
 })();
